@@ -1,6 +1,6 @@
 module github.com/mikaelstaldal/mymail
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/emersion/go-maildir v0.6.0
