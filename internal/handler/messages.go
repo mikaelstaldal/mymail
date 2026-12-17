@@ -192,6 +192,7 @@ func (h *Handler) MessagesIDRawGet(ctx context.Context, params api.MessagesIDRaw
 	disp := fmt.Sprintf("attachment; filename=%d.eml", id)
 	return &api.MessagesIDRawGetOKMessageRfc822Headers{
 		ContentDisposition: api.NewOptString(disp),
+		ContentLength:      api.NewOptInt64(int64(len(raw))),
 		Response:           api.MessagesIDRawGetOKMessageRfc822{Data: bytes.NewReader(raw)},
 	}, nil
 }
@@ -471,6 +472,7 @@ func (h *Handler) AttachmentsIDGet(ctx context.Context, params api.AttachmentsID
 	disp := contentDispositionFilename(att.Filename)
 	return &api.AttachmentsIDGetOKHeaders{
 		ContentDisposition: api.NewOptString(disp),
+		ContentLength:      int64(len(att.Data)),
 		Response:           api.AttachmentsIDGetOK{Data: bytes.NewReader(att.Data)},
 	}, nil
 }

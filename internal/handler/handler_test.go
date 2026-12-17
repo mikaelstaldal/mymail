@@ -475,3 +475,53 @@ func TestSearchAddressRefinement(t *testing.T) {
 	assert.Contains(t, errBody.Error, "from_addr")
 	assert.Contains(t, errBody.Error, "200")
 }
+
+func TestAttachmentDownload_ContentLength(t *testing.T) {
+	db := openTestDB(t)
+	srv := newServer(t, db)
+
+	_, err := db.Exec(`INSERT INTO messages(id,folder_id,date,created_at,updated_at)
+		VALUES (1,1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+	require.NoError(t, err, "seed message")
+	// Larger than net/http's response buffer, so the header cannot come from
+	// the server inferring it from a short body.
+	data := strings.Repeat("x", 10000)
+	_, err = db.Exec(`INSERT INTO attachments(id,message_id,filename,content_type,size,data)
+		VALUES (1,1,'big.bin','application/octet-stream',?,?)`, len(data), []byte(data))
+	require.NoError(t, err, "seed attachment")
+
+	resp := do(srv, http.MethodGet, "/attachments/1", "")
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "10000", resp.Header.Get("Content-Length"))
+}
+
+func TestRawMessageDownload_ContentLength(t *testing.T) {
+	db := openTestDB(t)
+	srv := newServer(t, db)
+
+	raw := "Subject: hi\r\n\r\n" + strings.Repeat("x", 10000)
+	_, err := db.Exec(`INSERT INTO messages(id,folder_id,date,raw,created_at,updated_at)
+		VALUES (1,1,'2026-01-01T00:00:00Z',?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, []byte(raw))
+	require.NoError(t, err, "seed message")
+
+	resp := do(srv, http.MethodGet, "/messages/1/raw", "")
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "message/rfc822", resp.Header.Get("Content-Type"))
+	assert.Equal(t, fmt.Sprint(len(raw)), resp.Header.Get("Content-Length"))
+}
+
+func TestRawMessageDownload_DraftHasNoContentLength(t *testing.T) {
+	db := openTestDB(t)
+	srv := newServer(t, db)
+
+	_, err := db.Exec(`INSERT INTO messages(id,folder_id,date,created_at,updated_at)
+		VALUES (1,3,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+	require.NoError(t, err, "seed draft")
+
+	resp := do(srv, http.MethodGet, "/messages/1/raw", "")
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Empty(t, resp.Header.Get("Content-Length"))
+}

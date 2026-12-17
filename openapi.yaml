@@ -1734,6 +1734,13 @@ paths:
               schema:
                 type: string
                 example: 'attachment; filename="42.eml"'
+            Content-Length:
+              description: Size of the RFC 5322 message in bytes. Present on `message/rfc822` responses.
+              schema:
+                type: integer
+                format: int64
+                minimum: 0
+                example: 4821
           content:
             message/rfc822:
               schema:
@@ -2066,7 +2073,8 @@ paths:
         Download attachment data. Always served as `application/octet-stream` regardless of the
         stored `content_type` (which originates from the untrusted sender). The
         `Content-Disposition: attachment; filename="..."` header uses the stored filename with
-        CR, LF, and NUL characters stripped to prevent header injection.
+        CR, LF, and NUL characters stripped to prevent header injection. `Content-Length` gives the
+        size of the attachment data in bytes.
       parameters:
         - name: id
           in: path
@@ -2081,6 +2089,14 @@ paths:
               schema:
                 type: string
                 example: 'attachment; filename="report.pdf"'
+            Content-Length:
+              description: Size of the attachment data in bytes.
+              required: true
+              schema:
+                type: integer
+                format: int64
+                minimum: 0
+                example: 52341
           content:
             application/octet-stream:
               schema:

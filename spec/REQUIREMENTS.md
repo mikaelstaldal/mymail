@@ -983,6 +983,7 @@ All state-changing HTTP methods (POST, PUT, PATCH, DELETE) are protected via Ori
 
 The response always uses `Content-Type: application/octet-stream`. The filename in `Content-Disposition` is sanitized (
 CR, LF, NUL, and double-quote characters are stripped). Non-ASCII filenames use RFC 8187 encoding.
+`Content-Length` gives the size of the attachment data in bytes, so a client can show download progress.
 
 ## Web UI
 

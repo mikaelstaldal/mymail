@@ -1236,11 +1236,13 @@ function getThread(state: DemoState, id: number): Response {
 function getRawMessage(state: DemoState, id: number): Response {
   const msg = findMessage(state, id);
   if (msg.raw === null) return jsonResponse(200, {});
-  return new Response(msg.raw, {
+  const raw = new TextEncoder().encode(msg.raw);
+  return new Response(raw, {
     status: 200,
     headers: {
       'Content-Type': 'message/rfc822',
       'Content-Disposition': `attachment; filename=${id}.eml`,
+      'Content-Length': String(raw.byteLength),
       'Cache-Control': 'no-store',
     },
   });
@@ -1445,6 +1447,7 @@ async function serveAttachment(state: DemoState, id: number): Promise<Response> 
       // browser renders it as.
       'Content-Type': 'application/octet-stream',
       'Content-Disposition': contentDisposition(att.filename),
+      'Content-Length': String(data.byteLength),
       'Cache-Control': 'no-store',
     },
   });
