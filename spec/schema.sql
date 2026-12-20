@@ -1,6 +1,6 @@
 -- Application-owned DDL from a freshly migrated database; see AGENTS.md.
 -- This omits seed rows and is not a replacement for mymail -init.
-PRAGMA user_version = 15;
+PRAGMA user_version = 16;
 
 CREATE INDEX idx_attachments_message_id ON attachments(message_id);
 
@@ -96,7 +96,7 @@ CREATE TABLE filters (
 		action        TEXT    NOT NULL,
 		folder_id     INTEGER REFERENCES folders(id) ON DELETE SET NULL,
 		stop          INTEGER NOT NULL DEFAULT 1
-	);
+	, renderer_id TEXT);
 
 CREATE TABLE folders (
 		id         INTEGER PRIMARY KEY,
@@ -152,7 +152,7 @@ CREATE TABLE "messages" (
 		sender_authentication TEXT NOT NULL DEFAULT '{"dmarc":"unknown","dkim_aligned":false,"spf":"unknown"}',
 		auth_generation INTEGER NOT NULL DEFAULT 0,
 		outgoing INTEGER NOT NULL DEFAULT 0 CHECK (outgoing IN (0, 1)),
-		content_fingerprint BLOB,
+		content_fingerprint BLOB, renderer_id TEXT,
 		UNIQUE (message_id, content_fingerprint, outgoing)
 	);
 

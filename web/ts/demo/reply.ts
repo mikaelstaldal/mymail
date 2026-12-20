@@ -147,6 +147,7 @@ function containsFold(haystack: string, needle: string): boolean {
 
 /** What the filter chain decided for an incoming message. */
 interface FilterOutcome {
+  rendererId?: string | null;
   /** Where it lands, or null when a `drop` filter matched and it is discarded. */
   folderId: number | null;
   markRead: boolean;
@@ -170,9 +171,13 @@ function applyFilters(
 ): FilterOutcome {
   let folderId = initialFolderId;
   let markRead = false;
+  let rendererId: string | undefined;
   for (const filter of filters) {
     if (!filterMatches(msg, filter)) continue;
     switch (filter.action) {
+      case 'use_renderer':
+        rendererId = filter.rendererId ?? undefined;
+        break;
       case 'drop':
         return { folderId: null, markRead: false };
       case 'move':
@@ -187,7 +192,7 @@ function applyFilters(
     }
     if (filter.stop) break;
   }
-  return { folderId, markRead };
+  return rendererId === undefined ? { folderId, markRead } : { folderId, markRead, rendererId };
 }
 
 /** Mirrors lda.senderMatches; demo arrivals are generated from structured addresses. */

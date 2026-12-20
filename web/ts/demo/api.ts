@@ -88,6 +88,8 @@ function toSummaryDTO(msg: DemoMessage): unknown {
 /** Mirrors model.DBMessage.ToOASMessage, including the angle brackets it re-adds. */
 function toDetailDTO(msg: DemoMessage, attachments: DemoAttachment[]): unknown {
   return {
+    renderer_id: msg.rendererId ?? null,
+    renderer_eligible: rendererEligible(msg),
     id: msg.id,
     folder_id: msg.folderId,
     message_id: msg.messageId,
@@ -156,6 +158,7 @@ function toFilterDTO(filter: DemoFilter): unknown {
     match_subject: filter.matchSubject,
     action: filter.action,
     folder_id: filter.folderId,
+    renderer_id: filter.rendererId ?? null,
     stop: filter.stop,
   };
 }
@@ -359,7 +362,7 @@ function deliverDueReplies(state: DemoState, now: number): boolean {
 
     state.messages.push({
       id: state.nextMessageId++,
-      folderId: outcome.folderId,
+      folderId: outcome.folderId, rendererId: outcome.rendererId ?? null,
       identityId: null,
       messageId,
       inReplyTo: reply.inReplyTo,
@@ -459,7 +462,7 @@ async function deliverSentMessage(state: DemoState, msg: DemoMessage, date: Date
     const outcome = applyFilters(msg, state.filters, new Set(state.folders.map((f) => f.id)));
     if (outcome.folderId !== null) {
       const received = { ...msg, id: state.nextMessageId++, identityId: null,
-        folderId: outcome.folderId, read: outcome.markRead, flagged: false, bccAddr: '',
+        folderId: outcome.folderId, rendererId: outcome.rendererId ?? null, read: outcome.markRead, flagged: false, bccAddr: '',
         date: toTimestamp(date), createdAt: toTimestamp(date), updatedAt: toTimestamp(date) };
       received.raw = buildRawMessageFor(received, identity?.name ?? '', attachments, date);
       state.messages.push(received);
@@ -1886,14 +1889,20 @@ function listFilters(state: DemoState): Response {
   return jsonResponse(200, { total: items.length, items });
 }
 
-const FILTER_ACTIONS: FilterAction[] = ['move', 'trash', 'mark_read', 'drop'];
+const FILTER_ACTIONS: FilterAction[] = ['move', 'trash', 'mark_read', 'drop', 'use_renderer'];
 
 /** Mirrors repository.validateFilter and handler.filterFromRequest. */
 function filterFromRequest(state: DemoState, body: Record<string, unknown>, id: number): DemoFilter {
   const action = optString(body, 'action') as FilterAction | undefined;
   if (action === undefined || !FILTER_ACTIONS.includes(action)) {
-    throw validationError('action must be one of: move, trash, mark_read, drop');
+    throw validationError('action must be one of: move, trash, mark_read, drop, use_renderer');
   }
+  // Mirrors handler.validateRendererFilter against an empty registry.
+  if (action === 'use_renderer') {
+    if (body.renderer_id == null) throw validationError('renderer_id is required for use_renderer');
+    throw validationError('renderer is not registered');
+  }
+  if (body.renderer_id != null) throw validationError('renderer_id is only allowed for use_renderer');
   const matchFrom = optString(body, 'match_from') ?? '';
   const matchTo = optString(body, 'match_to') ?? '';
   const matchSubject = optString(body, 'match_subject') ?? '';
@@ -2144,11 +2153,15 @@ async function route(
       }
       break;
 
+    case 'renderers':
+      if (segments.length === 1 && method === 'GET') return jsonResponse(200, []);
+      break;
     case 'messages':
       if (segments.length === 1) {
         if (method === 'PATCH') return bulkPatchMessages(state, await readJSON(request));
         if (method === 'DELETE') return bulkDeleteMessages(state, await readJSON(request));
       } else if (segments.length === 2) {
+        if (second === 'reapply-renderers' && method === 'POST') return reapplyRenderers(state, await readJSON(request));
         if (second === 'search' && method === 'GET') return searchMessages(state, url);
         if (second === 'move' && method === 'POST') return moveMessages(state, await readJSON(request));
         if (second === 'send' && method === 'POST') {
@@ -2163,6 +2176,7 @@ async function route(
         if (method === 'DELETE') return deleteMessage(state, pathId(second));
       } else if (segments.length === 3) {
         const id = pathId(second);
+        if (third === 'renderer' && method === 'PUT') return selectRenderer(state, id, await readJSON(request));
         if (third === 'read' && method === 'PUT') return markMessageRead(state, id);
         if (third === 'raw' && method === 'GET') return getRawMessage(state, id);
         if (third === 'headers' && method === 'GET') return getMessageHeaders(state, id);
@@ -2271,4 +2285,102 @@ async function route(
   }
 
   return jsonResponse(404, { error: 'not found' });
+}
+
+// ── Browser renderers ────────────────────────────────────────────────────────
+//
+// The demo has no renderers (spec/REQUIREMENTS.md § Demo Mode): it behaves as
+// a server started without -renderers, whose registry is empty.
+
+/** Mirrors repository's rendererEligibleSQL. */
+function rendererEligible(msg: DemoMessage): boolean {
+  return msg.raw !== null && msg.folderId !== FOLDER_DRAFTS && msg.folderId !== FOLDER_SCHEDULED;
+}
+
+/**
+ * Mirrors handler.MessagesIDRendererPut against an empty registry: every
+ * non-null identifier is unregistered (400), and clearing is allowed for any
+ * existing message regardless of eligibility.
+ */
+async function selectRenderer(state: DemoState, id: number, body: Record<string, unknown>): Promise<Response> {
+  if (!Object.prototype.hasOwnProperty.call(body, 'renderer_id')) throw validationError('renderer_id is required');
+  if (body.renderer_id !== null) {
+    if (typeof body.renderer_id !== 'string') throw validationError('renderer_id must be a string or null');
+    throw validationError('renderer is not registered');
+  }
+  const msg = findMessage(state, id);
+  msg.rendererId = null;
+  await saveState(state);
+  return noContentResponse();
+}
+
+/**
+ * The matching inputs lda.ParseMessage derives from a stored raw message: the
+ * first To, Cc and Subject fields, and the From field only when there is
+ * exactly one (several From fields match no sender criterion on the server).
+ * Throws the server's 400 when the header block does not parse. Header values
+ * are used literally: demo-built raw messages are never RFC 2047 encoded (see
+ * buildRawMessage).
+ */
+function rendererMatchInput(raw: string): { fromAddr: string; toAddr: string; ccAddr: string; subject: string } {
+  const header = raw.split(/\r?\n\r?\n/, 1)[0].replace(/\r?\n[ \t]+/g, ' ');
+  const fields = new Map<string, string[]>();
+  for (const line of header.split(/\r?\n/)) {
+    if (line === '') continue;
+    const at = line.indexOf(':');
+    if (at <= 0 || !/^[!-9;-~]+$/.test(line.slice(0, at))) throw validationError('stored message cannot be parsed');
+    const key = line.slice(0, at).toLowerCase();
+    fields.set(key, [...(fields.get(key) ?? []), line.slice(at + 1).trim()]);
+  }
+  const from = fields.get('from') ?? [];
+  return {
+    fromAddr: from.length === 1 ? from[0] : '',
+    toAddr: fields.get('to')?.[0] ?? '',
+    ccAddr: fields.get('cc')?.[0] ?? '',
+    subject: fields.get('subject')?.[0] ?? '',
+  };
+}
+
+/**
+ * Mirrors lda.RendererSelection: every filter is evaluated for matching and
+ * stop boundaries, but only use_renderer actions apply. The last matching one
+ * wins; a matching drop ends evaluation and clears the selection.
+ */
+function rendererSelection(input: ReturnType<typeof rendererMatchInput>, filters: DemoFilter[]): string | null {
+  let selected: string | null = null;
+  for (const filter of filters) {
+    if (!filterMatches(input, filter)) continue;
+    if (filter.action === 'drop') return null;
+    if (filter.action === 'use_renderer' && filter.rendererId != null) selected = filter.rendererId;
+    if (filter.stop) break;
+  }
+  return selected;
+}
+
+/**
+ * Mirrors handler.MessagesReapplyRenderersPost and
+ * MessageRepository.ReapplyRenderers: 1–1000 integer IDs (duplicates count
+ * toward the cap, evaluated once), each message validated in order (404
+ * missing, 400 ineligible or unparseable), and every selection computed before
+ * any is written, so a rejected request changes nothing. Filters naming a
+ * renderer that is not registered still store their identifier, as on the
+ * server.
+ */
+async function reapplyRenderers(state: DemoState, body: Record<string, unknown>): Promise<Response> {
+  const raw = body.ids;
+  if (!Array.isArray(raw) || raw.length === 0) throw validationError('ids must contain at least one id');
+  if (raw.length > MAX_BULK_IDS) throw validationError(`ids must not exceed ${MAX_BULK_IDS}`);
+  if (!raw.every((v) => Number.isSafeInteger(v))) throw validationError('ids must be integers');
+  const filters = [...state.filters].sort((a, b) => a.position - b.position || a.id - b.id);
+  const changes: Array<[DemoMessage, string | null]> = [];
+  for (const id of new Set(raw as number[])) {
+    const msg = findMessage(state, id);
+    if (!rendererEligible(msg)) {
+      throw validationError('message is not eligible for a renderer: it has no stored raw content or is in Drafts or Scheduled');
+    }
+    changes.push([msg, rendererSelection(rendererMatchInput(msg.raw as string), filters)]);
+  }
+  for (const [msg, selected] of changes) msg.rendererId = selected;
+  await saveState(state);
+  return noContentResponse();
 }

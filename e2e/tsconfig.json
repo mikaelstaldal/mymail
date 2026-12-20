@@ -25,7 +25,9 @@
     // first set, ES2022 the second — neither weakens checking of tests/**.
     // @types/node is deliberately not added: it would be a second dependency in a
     // lockfile whose being single-dependency is the reason it is reviewable.
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    // browser-renderers.spec.ts imports fixtures/renderers/dmarc-inputs/cases.json.
+    "resolveJsonModule": true
   },
   "include": ["tests/**/*.ts"]
 }

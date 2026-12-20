@@ -263,6 +263,17 @@ components:
     MessageDetail:
       type: object
       properties:
+        renderer_id:
+          type: string
+          nullable: true
+          description: |
+            Identifier of the browser renderer selected for this message, or null. Preserved even
+            when no such renderer is currently registered.
+        renderer_eligible:
+          type: boolean
+          description: |
+            Whether a renderer can run for, or be selected on, this message: it has stored raw
+            content and is outside Drafts (3) and Scheduled (5).
         warnings:
           type: array
           items:
@@ -368,7 +379,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AttachmentMeta'
-      required: [warnings, sender_authentication, id, folder_id, message_id, in_reply_to, references, from_addr, to_addr, cc_addr, bcc_addr, reply_to_addr, subject, date, body_text, body_html, has_external_images, send_failed, read, flagged, send_at, send_error, snoozed_until, snooze_folder_id, created_at, updated_at, attachments]
+      required: [renderer_id, renderer_eligible, warnings, sender_authentication, id, folder_id, message_id, in_reply_to, references, from_addr, to_addr, cc_addr, bcc_addr, reply_to_addr, subject, date, body_text, body_html, has_external_images, send_failed, read, flagged, send_at, send_error, snoozed_until, snooze_folder_id, created_at, updated_at, attachments]
 
     SendRequest:
       type: object
@@ -506,6 +517,28 @@ components:
             in any folder, including Drafts; only existence is checked. Returns 400 if the
             referenced message does not exist.
 
+    Renderer:
+      type: object
+      description: An owner-installed browser renderer registration.
+      required: [id, name, revision, protocol, permissions, available]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        revision:
+          type: string
+        protocol:
+          type: integer
+        available:
+          type: boolean
+        permissions:
+          type: object
+          required: [raw]
+          properties:
+            raw:
+              type: boolean
+
     Filter:
       type: object
       properties:
@@ -528,7 +561,15 @@ components:
           type: string
         action:
           type: string
-          enum: [move, trash, mark_read, drop]
+          enum: [move, trash, mark_read, drop, use_renderer]
+        renderer_id:
+          type: string
+          nullable: true
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          description: |
+            Required when `action` is `use_renderer`, and must then name a registered renderer
+            (400 otherwise). Must be absent or null for every other action. A stored identifier is
+            kept, and still applied at delivery, if its registration later disappears.
         folder_id:
           type: integer
           nullable: true
@@ -566,7 +607,15 @@ components:
           maxLength: 1000
         action:
           type: string
-          enum: [move, trash, mark_read, drop]
+          enum: [move, trash, mark_read, drop, use_renderer]
+        renderer_id:
+          type: string
+          nullable: true
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          description: |
+            Required when `action` is `use_renderer`, and must then name a registered renderer
+            (400 otherwise). Must be absent or null for every other action. A stored identifier is
+            kept, and still applied at delivery, if its registration later disappears.
         folder_id:
           type: integer
           nullable: true
@@ -718,6 +767,100 @@ components:
             $ref: '#/components/schemas/Error'
 
 paths:
+  /renderers:
+    get:
+      summary: List browser renderers
+      description: |
+        Lists the owner-installed browser renderers registered with `-renderers` at server startup,
+        in registry directory order. Empty when the server was started without `-renderers`.
+        `available` is true when the registration declares a protocol version the host supports
+        (currently only 1). Not available to bearer tokens.
+      responses:
+        '200':
+          description: Registrations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Renderer'
+        'default':
+          $ref: '#/components/responses/Default'
+
+  /messages/{id}/renderer:
+    put:
+      summary: Select or clear a message's renderer
+      description: |
+        Sets the message's `renderer_id` to a registered renderer identifier, or clears it with
+        `null`. Setting a non-null identifier requires the message to be eligible (stored raw
+        content, outside Drafts and Scheduled); clearing is allowed for any existing message.
+        Returns 400 for an unregistered identifier or an ineligible message, 404 if the message does
+        not exist. Not available to bearer tokens.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [renderer_id]
+              properties:
+                renderer_id:
+                  type: string
+                  nullable: true
+      responses:
+        '204':
+          description: Updated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        'default':
+          $ref: '#/components/responses/Default'
+
+  /messages/reapply-renderers:
+    post:
+      summary: Reapply renderer rules to messages
+      description: |
+        Recomputes `renderer_id` from scratch for each listed message, from the current filters,
+        using the From, To/Cc and Subject parsed from the stored raw message, as at delivery. Every
+        filter is evaluated for matching and stop boundaries but only `use_renderer` actions are
+        applied: the last matching one wins, a matching `drop` ends evaluation and clears the
+        selection (the message is kept), and no match clears it. No other action is executed.
+
+        All-or-nothing: 1–1000 submitted IDs (duplicates count toward the cap but are evaluated
+        once); 404 if any message is missing; 400 if any is ineligible (no stored raw content, or in
+        Drafts or Scheduled) or its stored raw content cannot be parsed. On any error no selection
+        changes. Not available to bearer tokens.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    type: integer
+      responses:
+        '204':
+          description: Updated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        'default':
+          $ref: '#/components/responses/Default'
+
   /oauth/device_authorization:
     post:
       security: []
@@ -2544,6 +2687,8 @@ paths:
         whitespace-only string. When this condition is not met, returns 400 with
         `{"error": "at least one of match_from, match_to, match_subject must be non-empty"}`.
         When `action` is `move`, `folder_id` is required; omitting it returns 400.
+        When `action` is `use_renderer`, `renderer_id` must name a registered renderer; otherwise
+        it must be absent or null. Violations return 400.
       requestBody:
         required: true
         content:

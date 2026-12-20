@@ -11,10 +11,12 @@ import (
 	"github.com/ogen-go/ogen/ogenerrors"
 
 	"github.com/mikaelstaldal/mymail/internal/api"
+	"github.com/mikaelstaldal/mymail/internal/renderers"
 	"github.com/mikaelstaldal/mymail/internal/repository"
 )
 
 type Handler struct {
+	renderers *renderers.Registry
 	api.UnimplementedHandler
 	folders        *repository.FolderRepository
 	messages       *repository.MessageRepository

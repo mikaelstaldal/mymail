@@ -1611,6 +1611,10 @@ localStorage state is used and the stale id is cleared.
 
 ## Demo Mode
 
+Renderers are an accepted divergence: the browser demo has an empty renderer registry and bundles no executable
+renderer code. It implements renderer selection and reapplication routes with the same validation and atomicity
+rules; non-null explicit selections are rejected as unregistered. Stored unavailable selections remain visible.
+
 `-demo-server` serves the web UI, and `-demo-bundle DIR` writes it out as a
 static site, with **no backend**: a service worker answers every `/api/v1`
 request from browser-local storage (IndexedDB). Neither opens a database, so
@@ -1748,7 +1752,7 @@ mymail should be able to handle a database of at least 10 GiB containing at leas
 - **Push notifications** (polling every 30 seconds is sufficient for v1)
 - **Offline support / PWA**
 - **Mobile / responsive layout** (targets desktop browsers only)
-- **Inline attachment preview** (only download is provided)
+- **Built-in inline attachment previews** (custom renderers may present attachment content)
 - **Cross-folder Starred view**
 
 ## Device login for API tokens
@@ -1950,3 +1954,52 @@ at most 100 attachments. Oversized fields or arrays return HTTP 400, including i
 The server's overall 32 MiB request byte limit continues to apply independently.
 When composing replies or reopening old drafts, the web UI omits threading IDs over 998 characters
 and keeps the newest 1000 references, so received mail remains replyable within these limits.
+
+
+## Custom browser renderers
+
+Administrators can install local JavaScript renderers with `-renderers DIR` in server mode. Other modes reject
+this flag. Each registration has a stable identifier, display name, revision, protocol and explicit raw-input
+permission. Invalid registrations stop startup. Removing a registration makes its selections unavailable without
+losing mail. Installation is local administration; the authenticated UI cannot install code or grant permissions.
+
+Filters support “Use custom renderer” with a registered `renderer_id`. Selecting this action in the editor defaults
+Stop to off; API and database defaults remain true. For example, place “From domain `example.com`, use custom
+renderer DMARC report, stop off” before “From domain `example.com`, move to DMARC”. Filters still have one action.
+The last matching renderer wins, subject to existing stop boundaries; a later drop discards the message and
+selection. Delivery stores the identifier in the message insertion transaction without loading renderer code.
+Duplicates create no selection; imports do not apply filters. Filter edits have no retroactive effect.
+
+Users can select or clear a renderer on existing messages and reapply renderer rules to explicitly selected IDs.
+Non-null selection and reapplication require stored raw content outside Drafts and Scheduled. Clearing is always
+allowed. Reapplication evaluates a consistent filter snapshot using the original raw headers, applies only renderer
+actions, and clears the selection on no match or matching drop. Drop keeps the stored message in this operation.
+Bulk operations accept 1–1000 submitted IDs and are atomic, including eligibility, raw header parsing and concurrent
+deletion checks. Missing IDs return 404; invalid input returns 400. Selections survive moves, but are not inherited
+by replies or forwards. Renderer output is never indexed, quoted or printed instead of the original message.
+
+An eligible message with an available selection opens its custom view by default. A body-view radio group offers
+HTML and Plain when applicable and the renderer's display name for the custom option; at least one original option
+always exists. Only HTML/Plain choices update the stored preference. Missing, unsupported or ineligible selections
+remain visible as unavailable. The selector preserves unavailable identifiers and allows None for clearing.
+Trusted sender identity, security warnings, controls and attachment downloads remain outside the renderer. External
+image controls appear only in HTML mode. Expanded thread-strip messages use their original view.
+
+Execution acquires the selected message's metadata, stored bodies and every attachment before creating a sandboxed
+frame. Raw bytes are included only with explicit registration permission. Input acquisition has a 30-second deadline
+and a 16 MiB actual-byte limit. Rendering has a 10-second initial deadline, a cooperative 4 MiB serialized-HTML budget,
+and bounded diagnostics (200 entries or 64 KiB). Ordinary protocol messages are limited to 1 MiB. Cancellation,
+message changes and original-view choices tear down the invocation. Failures return to the original view with a
+short explanation and Retry; Retry refreshes registrations and input. Diagnostics remain ephemeral plain text.
+
+Renderer code is owner-installed, while message input is hostile. Opaque-origin sandboxing and CSP restrict access
+to the parent, credentials, network APIs and external subresources. Self-navigation can send a request before its
+subsequent load is detected and the frame removed; a navigation before the initial load completes is not detected,
+and the replacement document receives the input. A synchronous loop can block the application thread. These are
+accepted limitations, not hard resource isolation or containment of arbitrary hostile code. Renderers must bound
+processing, yield regularly, escape message-derived values and never navigate or create external links.
+
+The browser demo has no installed renderers. It mirrors an empty registry and selection/reapplication semantics;
+this absence is an accepted demo divergence. API tokens and MCP gain no renderer operations; permitted message
+readers may see the read-only selection field. Registration, protocol and installation details are documented in
+[browser renderer administration](browser-renderers.md).

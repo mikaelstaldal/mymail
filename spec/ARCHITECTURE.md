@@ -179,3 +179,28 @@ compiled JavaScript using Node's test runner and vendored jsdom. Playwright end-
 in `e2e/`, outside the browser-independent `build.sh`; `test-e2e.sh` provisions their server and
 database. CI runs them after the build and before publication. Execution details and shared UI
 contract coverage are documented in `AGENTS.md` and `e2e/AGENTS.md`.
+
+
+## Custom browser renderer boundary
+
+The server snapshots a strict local renderer registry at startup. Nullable renderer identifiers on filters and
+messages refer to configuration without a foreign key. Delivery uses identifiers only; registry validation belongs
+to filter editing and explicit selection. Selection is part of the original message INSERT. Reapplication parses
+only the headers of stored raw messages, with delivery's own header code, and computes selections without running
+unrelated actions, committing all updates atomically.
+
+The authenticated frame route `/renderers/{id}/{revision}/frame.html` serves immutable, self-contained documents
+with no-store caching, CSP hashes for inline code, and an opaque sandbox with only scripts enabled. Unknown IDs
+and revisions return 404. Unsupported protocols are listed but never executed. Bearer allowlists exclude both
+renderer mutation/list routes and executable frame documents.
+
+The parent obtains bounded input through existing authenticated routes, then transfers buffers over a dedicated
+MessageChannel. The frame accepts its first bootstrap only from its parent; the parent accepts only current
+invocation traffic on its own port. Ready/input/complete transitions are validated and teardown closes the channel.
+Renderer DOM never crosses into the trusted application DOM. Security warnings and original-message controls are
+siblings outside the frame. Deadlines and mutation-based output accounting are cooperative browser checks;
+self-navigation disclosure and shared-main-thread blocking remain explicit limitations.
+
+The installable DMARC example implements bounded ZIP and UTF-8 XML parsing locally, using DecompressionStream for
+raw deflate. No renderer code executes during delivery, and no persistent execution queue or result cache exists.
+See [administration and protocol](browser-renderers.md) for concrete limits and the browser support policy.

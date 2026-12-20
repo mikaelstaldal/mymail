@@ -1,8 +1,9 @@
-package lda
+package lda_test
 
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/mikaelstaldal/mymail/internal/lda"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -39,7 +40,7 @@ func attackerMessage(from, msgID string) []byte {
 
 // Received sender names and addresses must not outrank or crowd out an exact saved address.
 func TestReceivedMailCannotOutrankExactContactInAutocomplete(t *testing.T) {
-	db := openLDATestDB(t)
+	db := lda.OpenLDATestDBForTest(t)
 	h := handler.New(repository.NewFolderRepository(db), repository.NewMessageRepository(db),
 		repository.NewAttachmentRepository(db), repository.NewDraftRepository(db),
 		repository.NewContactRepository(db), repository.NewIdentityRepository(db),
@@ -56,7 +57,7 @@ func TestReceivedMailCannotOutrankExactContactInAutocomplete(t *testing.T) {
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
 	// One attacker message, delivered to the Inbox through the real LDA pipeline.
-	require.Equal(t, 0, runCore(db, attackerMessage(`"Bob J." <bob@corp.com.evil.example>`, "evil-1@evil.example")))
+	require.Equal(t, 0, lda.RunCoreForTest(db, attackerMessage(`"Bob J." <bob@corp.com.evil.example>`, "evil-1@evil.example")))
 
 	items := autocompleteSuggestions(t, srv, "bob@corp.com")
 	for i, c := range items {
@@ -68,7 +69,7 @@ func TestReceivedMailCannotOutrankExactContactInAutocomplete(t *testing.T) {
 
 	// Ten more attacker messages from distinct addresses containing the query.
 	for i := 0; i < 10; i++ {
-		require.Equal(t, 0, runCore(db, attackerMessage(
+		require.Equal(t, 0, lda.RunCoreForTest(db, attackerMessage(
 			fmt.Sprintf(`"A%02d" <bob@corp.com.x%d.example>`, i, i), fmt.Sprintf("evil-%d-b@evil.example", i))))
 	}
 	items = autocompleteSuggestions(t, srv, "bob@corp.com")

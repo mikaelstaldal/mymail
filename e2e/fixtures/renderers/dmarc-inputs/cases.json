@@ -1,0 +1,206 @@
+{
+  "valid": {
+    "expect": "render",
+    "rows": 1,
+    "why": "deflate, one record"
+  },
+  "valid-stored": {
+    "expect": "render",
+    "rows": 1,
+    "why": "stored (method 0)"
+  },
+  "valid-descriptor": {
+    "expect": "render",
+    "rows": 1,
+    "why": "flag bit 3 data descriptor matching the central directory"
+  },
+  "valid-syntax": {
+    "expect": "render",
+    "rows": 3,
+    "why": "BOM, UTF-8 declaration, comments, CDATA, references, attributes, whitespace, IPv6, max count, unknown and optional sections"
+  },
+  "boundary-depth": {
+    "expect": "render",
+    "rows": 1,
+    "why": "XML depth exactly 32"
+  },
+  "boundary-entries": {
+    "expect": "render",
+    "rows": 1,
+    "why": "exactly 16 entries (15 directories + report)"
+  },
+  "boundary-records": {
+    "expect": "render",
+    "rows": 10000,
+    "why": "exactly 10,000 records"
+  },
+  "boundary-expanded": {
+    "expect": "render",
+    "rows": 1,
+    "why": "exactly 8 MiB expanded"
+  },
+  "depth": {
+    "expect": "fail",
+    "why": "XML depth 33"
+  },
+  "entries": {
+    "expect": "fail",
+    "why": "17 entries (16 directories + report)"
+  },
+  "records": {
+    "expect": "fail",
+    "why": "10,001 records"
+  },
+  "expanded": {
+    "expect": "fail",
+    "why": "8 MiB + 1 expanded"
+  },
+  "expanded-lying": {
+    "expect": "fail",
+    "why": "declares 200 bytes, inflates to 64 MiB: must stop as bytes are produced"
+  },
+  "malformed-zip": {
+    "expect": "fail",
+    "why": "truncated local header"
+  },
+  "crc-mismatch": {
+    "expect": "fail",
+    "why": "CRC differs from data"
+  },
+  "size-mismatch": {
+    "expect": "fail",
+    "why": "declared size larger than data"
+  },
+  "local-mismatch": {
+    "expect": "fail",
+    "why": "local header size disagrees with central directory"
+  },
+  "local-name-mismatch": {
+    "expect": "fail",
+    "why": "local header names a different file"
+  },
+  "descriptor-mismatch": {
+    "expect": "fail",
+    "why": "data descriptor disagrees with central directory"
+  },
+  "overlap": {
+    "expect": "fail",
+    "why": "two central entries share one local entry range"
+  },
+  "encrypted": {
+    "expect": "fail",
+    "why": "encryption flag"
+  },
+  "method-bzip2": {
+    "expect": "fail",
+    "why": "unsupported method 12"
+  },
+  "zip64": {
+    "expect": "fail",
+    "why": "ZIP64 extra field and 0xFFFFFFFF sizes"
+  },
+  "multipart": {
+    "expect": "fail",
+    "why": "EOCD names disk 1"
+  },
+  "path-parent": {
+    "expect": "fail",
+    "why": "unsafe ../ path"
+  },
+  "path-absolute": {
+    "expect": "fail",
+    "why": "absolute path"
+  },
+  "path-backslash": {
+    "expect": "fail",
+    "why": "backslash traversal"
+  },
+  "two-reports": {
+    "expect": "fail",
+    "why": "two XML files"
+  },
+  "not-xml-name": {
+    "expect": "fail",
+    "why": "report not named .xml"
+  },
+  "empty-archive": {
+    "expect": "fail",
+    "why": "no entries"
+  },
+  "directory-with-data": {
+    "expect": "fail",
+    "why": "a directory entry carrying data"
+  },
+  "malformed-xml": {
+    "expect": "fail",
+    "why": "unclosed element"
+  },
+  "entities": {
+    "expect": "fail",
+    "why": "DTD with external entity"
+  },
+  "entity-reference": {
+    "expect": "fail",
+    "why": "undeclared reference &x;"
+  },
+  "processing-instruction": {
+    "expect": "fail",
+    "why": "processing instruction other than the declaration"
+  },
+  "encoding-latin1": {
+    "expect": "fail",
+    "why": "declaration names ISO-8859-1"
+  },
+  "invalid-utf8": {
+    "expect": "fail",
+    "why": "bytes that are not UTF-8"
+  },
+  "bad-nesting": {
+    "expect": "fail",
+    "why": "crossed elements"
+  },
+  "wrong-root": {
+    "expect": "fail",
+    "why": "root is not feedback"
+  },
+  "no-records": {
+    "expect": "fail",
+    "why": "zero records"
+  },
+  "missing-dkim": {
+    "expect": "fail",
+    "why": "required field missing"
+  },
+  "duplicate-spf": {
+    "expect": "fail",
+    "why": "required field twice"
+  },
+  "bad-ip": {
+    "expect": "fail",
+    "why": "invalid IPv4 literal"
+  },
+  "bad-ip-markup": {
+    "expect": "fail",
+    "why": "markup smuggled as an IP"
+  },
+  "bad-count": {
+    "expect": "fail",
+    "why": "count 2^53"
+  },
+  "negative-count": {
+    "expect": "fail",
+    "why": "count -1"
+  },
+  "bad-disposition": {
+    "expect": "fail",
+    "why": "disposition outside the enum"
+  },
+  "bad-spf": {
+    "expect": "fail",
+    "why": "spf softfail is not pass/fail"
+  },
+  "partial": {
+    "expect": "fail",
+    "why": "one bad record among good ones: no partial report"
+  }
+}

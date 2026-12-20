@@ -199,6 +199,10 @@ func TestBearerScope(t *testing.T) {
 		{"PUT", "/api/v1/messages/10/snooze", 403},
 		{"POST", "/api/v1/folders/1/messages", 403},
 		{"GET", "/api/v1/tokens", 403},
+		{"GET", "/api/v1/renderers", 403},
+		{"PUT", "/api/v1/messages/10/renderer", 403},
+		{"POST", "/api/v1/messages/reapply-renderers", 403},
+		{"GET", "/renderers/example/rev/frame.html", 403},
 		{"GET", "/", 403},
 	}
 	for _, tc := range cases {

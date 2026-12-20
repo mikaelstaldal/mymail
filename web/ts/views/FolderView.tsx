@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'preact/hooks';
-import { api } from '../api/client.js';
+import { api, NotFoundError } from '../api/client.js';
+import { notifyRenderersReapplied, reapplyBlocked } from '../util/renderer.js';
 import { navigate, rememberMessageList, takeMessageListReturn } from '../router.js';
 import { showToast } from '../util/toast.js';
 import { confirmDialog } from '../util/confirm.js';
@@ -105,6 +106,20 @@ export function FolderView({ folder, folders, focusRequest, onFocusConsumed }: F
       void load(0);
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Failed to empty folder');
+    }
+  };
+
+  const handleBulkReapply = async () => {
+    const ids = [...selectedIds];
+    try {
+      await api.messages.reapplyRenderers(ids);
+      notifyRenderersReapplied(ids);
+      showToast(ids.length === 1 ? 'Renderer rules reapplied to 1 message' : `Renderer rules reapplied to ${ids.length} messages`);
+    } catch (e) {
+      // All-or-nothing on the server: the selection is left as it was.
+      showToast(e instanceof NotFoundError
+        ? 'Renderer rules not reapplied: a selected message no longer exists'
+        : `Renderer rules not reapplied: ${e instanceof Error ? e.message : 'request failed'}`);
     }
   };
 
@@ -239,6 +254,11 @@ export function FolderView({ folder, folders, focusRequest, onFocusConsumed }: F
 
       {selectedIds.size > 0 && (
         <div class="bulk-toolbar">
+          <button class="btn btn-ghost btn-sm" disabled={reapplyBlocked(items.filter(m => selectedIds.has(m.id)))}
+            title="Recompute renderer selections from the current filters; no other filter action runs"
+            onClick={() => void handleBulkReapply()}>
+            Reapply renderer rules
+          </button>
           <span class="bulk-count">{selectedIds.size} selected</span>
           <div class="toolbar-sep" />
           <button class="btn btn-ghost btn-sm" onClick={() => void handleBulkMark(true)}>

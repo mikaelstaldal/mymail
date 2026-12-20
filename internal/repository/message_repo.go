@@ -193,7 +193,7 @@ func scanDBMessage(scan func(...any) error) (model.DBMessage, error) {
 		&dateStr, &m.BodyText, &m.BodyHTML, &m.Raw,
 		&readInt, &flaggedInt, &hasAttInt, &hasExtImgInt,
 		&sendAtStr, &snoozedUntilStr, &m.SnoozeFolder, &m.SendError,
-		&m.SendFailureCount, &createdAtStr, &updatedAtStr, &m.SenderAuthentication,
+		&m.SendFailureCount, &createdAtStr, &updatedAtStr, &m.SenderAuthentication, &m.RendererID, &m.RendererEligible,
 	); err != nil {
 		return model.DBMessage{}, err
 	}
@@ -241,14 +241,14 @@ const effectiveSenderAuthentication = `CASE WHEN auth_generation =
 const dbMessageColumns = `id, folder_id, identity_id, message_id, in_reply_to, "references",
 	from_addr, to_addr, cc_addr, bcc_addr, reply_to_addr, subject,
 	date, body_text, body_html, raw, read, flagged, has_attachments, has_external_images,
-	send_at, snoozed_until, snooze_folder, send_error, send_failure_count, created_at, updated_at, ` + effectiveSenderAuthentication
+	send_at, snoozed_until, snooze_folder, send_error, send_failure_count, created_at, updated_at, ` + effectiveSenderAuthentication + `, renderer_id, ` + rendererEligibleSQL
 
 // dbMessageColumnsNoRaw selects all message columns except the raw BLOB.
 // Used for API detail responses where raw is never needed.
 const dbMessageColumnsNoRaw = `id, folder_id, identity_id, message_id, in_reply_to, "references",
 	from_addr, to_addr, cc_addr, bcc_addr, reply_to_addr, subject,
 	date, body_text, body_html, read, flagged, has_attachments, has_external_images,
-	send_at, snoozed_until, snooze_folder, send_error, send_failure_count, created_at, updated_at, ` + effectiveSenderAuthentication
+	send_at, snoozed_until, snooze_folder, send_error, send_failure_count, created_at, updated_at, ` + effectiveSenderAuthentication + `, renderer_id, ` + rendererEligibleSQL
 
 // scanDBMessageNoRaw scans a row selected with dbMessageColumnsNoRaw into model.DBMessage.
 // m.Raw is left nil; callers must not access it.
@@ -271,7 +271,7 @@ func scanDBMessageNoRaw(scan func(...any) error) (model.DBMessage, error) {
 		&dateStr, &m.BodyText, &m.BodyHTML,
 		&readInt, &flaggedInt, &hasAttInt, &hasExtImgInt,
 		&sendAtStr, &snoozedUntilStr, &m.SnoozeFolder, &m.SendError,
-		&m.SendFailureCount, &createdAtStr, &updatedAtStr, &m.SenderAuthentication,
+		&m.SendFailureCount, &createdAtStr, &updatedAtStr, &m.SenderAuthentication, &m.RendererID, &m.RendererEligible,
 	); err != nil {
 		return model.DBMessage{}, err
 	}

@@ -1,8 +1,9 @@
-package lda
+package lda_test
 
 import (
 	"database/sql"
 	"fmt"
+	"github.com/mikaelstaldal/mymail/internal/lda"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -58,12 +59,12 @@ func TestOutOfRangeDateHeaderMustNotBreakReads(t *testing.T) {
 		"Sat, 01 Jan 0000 00:00:00 +0100", // UTC year -0001
 	} {
 		t.Run(dateHdr, func(t *testing.T) {
-			db := openLDATestDB(t)
+			db := lda.OpenLDATestDBForTest(t)
 			srv := outOfRangeDateServer(t, db)
 
 			good := "From: alice@example.com\r\nTo: me@example.com\r\nSubject: hello there\r\n" +
 				"Date: Mon, 01 Jan 2024 10:00:00 +0000\r\nMessage-ID: <good001@example.com>\r\n\r\nhello world\r\n"
-			require.Equal(t, 0, runCore(db, []byte(good)))
+			require.Equal(t, 0, lda.RunCoreForTest(db, []byte(good)))
 
 			var goodID int64
 			require.NoError(t, db.QueryRow(`SELECT id FROM messages WHERE message_id='good001@example.com'`).Scan(&goodID))
@@ -78,7 +79,7 @@ func TestOutOfRangeDateHeaderMustNotBreakReads(t *testing.T) {
 				"Date: " + dateHdr + "\r\nMessage-ID: <evil001@evil.example>\r\n" +
 				"In-Reply-To: <good001@example.com>\r\nReferences: <good001@example.com>\r\n\r\n" +
 				"hello the and a to of in is you that it\r\n"
-			require.Equal(t, 0, runCore(db, []byte(evil)), "LDA accepts the message")
+			require.Equal(t, 0, lda.RunCoreForTest(db, []byte(evil)), "LDA accepts the message")
 
 			var evilID int64
 			var storedDate string
@@ -119,7 +120,7 @@ func TestParseMessageDiscardsOutOfRangeDate(t *testing.T) {
 		"Fri, 31 Dec 9999 23:59:00 +2359": "9999-12-31T00:00:00Z",
 		"Mon, 01 Jan 2024 10:00:00 +0200": "2024-01-01T08:00:00Z",
 	} {
-		pm, err := ParseMessage([]byte("From: a@example.com\r\nDate: " + hdr + "\r\n\r\nbody\r\n"))
+		pm, err := lda.ParseMessage([]byte("From: a@example.com\r\nDate: " + hdr + "\r\n\r\nbody\r\n"))
 		require.NoError(t, err)
 		if want == "" {
 			assert.Nil(t, pm.Date, hdr)
@@ -130,15 +131,15 @@ func TestParseMessageDiscardsOutOfRangeDate(t *testing.T) {
 }
 
 func TestImportFallbackDatesDiscardOutOfRange(t *testing.T) {
-	assert.Nil(t, parseMbxDate("31-Dec-9999 23:59:00 -2359"))
-	assert.Nil(t, parseMbxDate(" 1-Jan-0000 00:00:00 +0100"))
-	assert.NotNil(t, parseMbxDate(" 1-Jan-2024 00:00:00 +0100"))
-	assert.Nil(t, parseFromTimestamp("Fri Dec 31 23:59:00 -2359 9999"))
-	assert.NotNil(t, parseFromTimestamp("Mon Jan  1 10:00:00 2024"))
+	assert.Nil(t, lda.ParseMbxDateForTest("31-Dec-9999 23:59:00 -2359"))
+	assert.Nil(t, lda.ParseMbxDateForTest(" 1-Jan-0000 00:00:00 +0100"))
+	assert.NotNil(t, lda.ParseMbxDateForTest(" 1-Jan-2024 00:00:00 +0100"))
+	assert.Nil(t, lda.ParseFromTimestampForTest("Fri Dec 31 23:59:00 -2359 9999"))
+	assert.NotNil(t, lda.ParseFromTimestampForTest("Mon Jan  1 10:00:00 2024"))
 }
 
 func TestImportMboxOutOfRangeDateUsesFallback(t *testing.T) {
-	db := openImportTestDB(t)
+	db := lda.OpenImportTestDBForTest(t)
 	path := filepath.Join(t.TempDir(), "in.mbox")
 	require.NoError(t, os.WriteFile(path, []byte(
 		"From sender@example.com Mon Jan 15 12:30:00 2024\r\n"+
@@ -148,7 +149,7 @@ func TestImportMboxOutOfRangeDateUsesFallback(t *testing.T) {
 	mtime := time.Date(2023, 6, 15, 0, 0, 0, 0, time.UTC)
 	require.NoError(t, os.Chtimes(path, mtime, mtime))
 
-	imp, skip, err := importMbox(path, 1, db)
+	imp, skip, err := lda.ImportMboxForTest(path, 1, db)
 	require.NoError(t, err)
 	assert.Equal(t, 2, imp)
 	assert.Equal(t, 0, skip)

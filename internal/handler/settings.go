@@ -22,6 +22,9 @@ func (h *Handler) FiltersGet(ctx context.Context) (*api.FiltersGetOK, error) {
 
 func (h *Handler) FiltersPost(ctx context.Context, req *api.FilterRequest) (api.FiltersPostRes, error) {
 	f := filterFromRequest(req)
+	if err := h.validateRendererFilter(f); err != nil {
+		return nil, err
+	}
 	created, err := h.filters.CreateFilter(ctx, f, req.Position)
 	if err != nil {
 		return &api.Error{Error: err.Error()}, nil
@@ -32,6 +35,9 @@ func (h *Handler) FiltersPost(ctx context.Context, req *api.FilterRequest) (api.
 func (h *Handler) FiltersIDPut(ctx context.Context, req *api.FilterRequest, params api.FiltersIDPutParams) (api.FiltersIDPutRes, error) {
 	id := int64(params.ID)
 	f := filterFromRequest(req)
+	if err := h.validateRendererFilter(f); err != nil {
+		return nil, err
+	}
 	updated, err := h.filters.UpdateFilter(ctx, id, f)
 	if errors.Is(err, repository.ErrNotFound) {
 		return &api.FiltersIDPutNotFound{Error: "filter not found"}, nil
@@ -78,9 +84,10 @@ func (h *Handler) FiltersReorderPatch(ctx context.Context, req *api.FiltersReord
 // filterFromRequest converts a FilterRequest to a Filter model.
 func filterFromRequest(req *api.FilterRequest) api.Filter {
 	f := api.Filter{
-		Action:   api.FilterAction(req.Action),
-		FolderID: req.FolderID,
-		Stop:     true, // default to true per DB default
+		Action:     api.FilterAction(req.Action),
+		FolderID:   req.FolderID,
+		RendererID: req.RendererID,
+		Stop:       true, // default to true per DB default
 	}
 	if v, ok := req.Name.Get(); ok {
 		f.Name = strings.TrimSpace(v)

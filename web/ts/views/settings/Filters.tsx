@@ -3,6 +3,7 @@ import { api } from '../../api/client.js';
 import { confirmDialog } from '../../util/confirm.js';
 import { Icon } from '../../components/Icon.js';
 import type { components } from '../../api/types.js';
+import { formForAction, isRunnable, rendererFilterError, rendererFilterNote, type Renderer } from '../../util/renderer.js';
 
 type Filter = components['schemas']['Filter'];
 type FilterRequest = components['schemas']['FilterRequest'];
@@ -13,6 +14,7 @@ const ACTION_LABELS: Record<Filter['action'], string> = {
   trash: 'Move to Trash',
   mark_read: 'Mark as read',
   drop: 'Drop (discard)',
+  use_renderer: 'Use custom renderer',
 };
 
 function isMoveTarget(f: Folder): boolean {
@@ -25,6 +27,7 @@ interface FormState {
   match_to: string;
   match_subject: string;
   action: Filter['action'];
+  renderer_id: string | null;
   folder_id: number | null;
   stop: boolean;
 }
@@ -35,6 +38,7 @@ const EMPTY_FORM: FormState = {
   match_to: '',
   match_subject: '',
   action: 'move',
+  renderer_id: null,
   folder_id: null,
   stop: true,
 };
@@ -47,9 +51,10 @@ interface FormProps {
   saving: boolean;
   onSave: () => void;
   onCancel: () => void;
+  renderers: Renderer[] | null;
 }
 
-function FilterForm({ form, onChange, folders, error, saving, onSave, onCancel }: FormProps) {
+function FilterForm({ form, onChange, folders, renderers, error, saving, onSave, onCancel }: FormProps) {
   const moveTargets = folders.filter(isMoveTarget);
 
   return (
@@ -100,7 +105,7 @@ function FilterForm({ form, onChange, folders, error, saving, onSave, onCancel }
           value={form.action}
           onChange={e => {
             const action = (e.target as HTMLSelectElement).value as Filter['action'];
-            onChange({ ...form, action, folder_id: action === 'move' ? (moveTargets[0]?.id ?? null) : null });
+            onChange(formForAction({ ...form, folder_id: null }, action, moveTargets[0]?.id ?? null, renderers));
           }}
         >
           {(Object.entries(ACTION_LABELS) as [Filter['action'], string][]).map(([value, label]) => (
@@ -108,6 +113,27 @@ function FilterForm({ form, onChange, folders, error, saving, onSave, onCancel }
           ))}
         </select>
       </div>
+      {form.action === 'use_renderer' && (
+        <div class="settings-field">
+          <label for="filter-renderer">Renderer</label>
+          <select
+            id="filter-renderer"
+            value={form.renderer_id ?? ''}
+            onChange={e => onChange({ ...form, renderer_id: (e.target as HTMLSelectElement).value || null })}
+          >
+            <option value="">— select renderer —</option>
+            {/* A registration that disappeared stays visible, but saving needs a registered one. */}
+            {form.renderer_id && renderers !== null && !renderers.some(r => r.id === form.renderer_id) && (
+              <option value={form.renderer_id} disabled>{form.renderer_id} (not registered)</option>
+            )}
+            {(renderers ?? []).map(r => (
+              <option key={r.id} value={r.id}>{r.name}{isRunnable(r) ? '' : ' (unavailable)'}</option>
+            ))}
+          </select>
+          <small>Renderers are installed by the server administrator. Selecting one changes only how a matching
+            message is presented; add a separate Move filter to route it.</small>
+        </div>
+      )}
       {form.action === 'move' && (
         <div class="settings-field">
           <label>Destination Folder</label>
@@ -147,6 +173,7 @@ function FilterForm({ form, onChange, folders, error, saving, onSave, onCancel }
 export function Filters() {
   const [items, setItems] = useState<Filter[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
+  const [renderers, setRenderers] = useState<Renderer[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [formMode, setFormMode] = useState<null | 'create' | number>(null);
@@ -160,12 +187,15 @@ export function Filters() {
     setLoading(true);
     setError(null);
     try {
-      const [filtersRes, foldersRes] = await Promise.all([
+      const [filtersRes, foldersRes, renderersRes] = await Promise.all([
         api.filters.list(),
         api.folders.list(),
+        // Unknown (null) rather than empty on failure, so no filter is falsely flagged.
+        api.renderers.list().catch(() => null),
       ]);
       setItems(filtersRes.items);
       setFolders(foldersRes.items);
+      setRenderers(Array.isArray(renderersRes) ? renderersRes : null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
@@ -190,6 +220,7 @@ export function Filters() {
       match_to: item.match_to,
       match_subject: item.match_subject,
       action: item.action,
+      renderer_id: item.renderer_id ?? null,
       folder_id: item.folder_id ?? null,
       stop: item.stop,
     });
@@ -210,6 +241,11 @@ export function Filters() {
       setFormError('Select a destination folder for the Move action.');
       return;
     }
+    const rendererError = rendererFilterError(form.action, form.renderer_id, renderers);
+    if (rendererError) {
+      setFormError(rendererError);
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
@@ -219,6 +255,7 @@ export function Filters() {
         match_to: form.match_to,
         match_subject: form.match_subject,
         action: form.action,
+        renderer_id: form.action === 'use_renderer' ? form.renderer_id : null,
         folder_id: form.action === 'move' ? form.folder_id : null,
         stop: form.stop,
       };
@@ -295,6 +332,7 @@ export function Filters() {
           form={form}
           onChange={setForm}
           folders={folders}
+          renderers={renderers}
           error={formError}
           saving={saving}
           onSave={() => void submitForm()}
@@ -311,6 +349,7 @@ export function Filters() {
             form={form}
             onChange={setForm}
             folders={folders}
+            renderers={renderers}
             error={formError}
             saving={saving}
             onSave={() => void submitForm()}
@@ -342,6 +381,12 @@ export function Filters() {
                     ? <span class="filter-folder-missing"> (folder deleted)</span>
                     : ` (${getFolderName(item.folder_id)})`
                 )}
+                {item.action === 'use_renderer' && (() => {
+                  const note = rendererFilterNote(item.renderer_id, renderers);
+                  return note.missing
+                    ? <span class="filter-folder-missing" title="Choose a registered renderer or another action before saving this filter again">{note.text}</span>
+                    : note.text;
+                })()}
               </div>
             </div>
             <button class="btn btn-ghost btn-sm" onClick={() => startEdit(item)}>Edit</button>

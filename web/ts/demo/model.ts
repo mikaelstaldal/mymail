@@ -109,9 +109,10 @@ interface DemoContact {
   updatedAt: string;
 }
 
-type FilterAction = 'move' | 'trash' | 'mark_read' | 'drop';
+type FilterAction = 'use_renderer' | 'move' | 'trash' | 'mark_read' | 'drop';
 
 interface DemoFilter {
+  rendererId?: string | null;
   id: number;
   position: number;
   name: string;
@@ -131,6 +132,7 @@ interface DemoSpamFilter {
 }
 
 interface DemoMessage {
+  rendererId?: string | null;
   senderAuthentication?: DemoAuthentication;
   id: number;
   folderId: number;

@@ -1,8 +1,9 @@
-package lda
+package lda_test
 
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/mikaelstaldal/mymail/internal/lda"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -35,7 +36,10 @@ func TestRiskyAttachmentWarningMatchesServedName(t *testing.T) {
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			db := openLDATestDB(t)
+			db, dbErr := repository.OpenDB(":memory:", 0)
+			require.NoError(t, dbErr)
+			t.Cleanup(func() { db.Close() })
+			require.NoError(t, repository.SeedBuiltinFolders(db))
 			msgID := fmt.Sprintf("repro%d@attacker.example", i)
 			raw := "From: Billing <billing@attacker.example>\r\n" +
 				"To: victim@example.com\r\n" +
@@ -53,7 +57,7 @@ func TestRiskyAttachmentWarningMatchesServedName(t *testing.T) {
 				"Content-Transfer-Encoding: base64\r\n\r\n" +
 				"TVqQAAMAAAAEAAAA//8AALgAAAAAAAAAQAAAAAAAAAA=\r\n" +
 				"--BND--\r\n"
-			require.Equal(t, 0, runCore(db, []byte(raw)))
+			require.Equal(t, 0, lda.RunCoreForTest(db, []byte(raw)))
 
 			var id int64
 			require.NoError(t, db.QueryRow(`SELECT id FROM messages WHERE message_id=?`, msgID).Scan(&id))

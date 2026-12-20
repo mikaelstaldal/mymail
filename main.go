@@ -32,6 +32,7 @@ import (
 	"github.com/mikaelstaldal/mymail/internal/demo"
 	"github.com/mikaelstaldal/mymail/internal/handler"
 	"github.com/mikaelstaldal/mymail/internal/lda"
+	"github.com/mikaelstaldal/mymail/internal/renderers"
 	"github.com/mikaelstaldal/mymail/internal/repository"
 	"github.com/mikaelstaldal/mymail/internal/service"
 	"github.com/mikaelstaldal/mymail/internal/token"
@@ -66,7 +67,13 @@ func main() {
 	ldaSocket := flag.String("lda-socket", "", "UNIX socket path for LDA delivery (enables socket-based LDA alongside HTTP server)")
 	identityAddress := flag.String("identity-address", "", "Initial identity email address (used with -init)")
 	identityName := flag.String("identity-name", "", "Initial identity display name (used with -init)")
+	rendererDir := flag.String("renderers", "", "Directory of owner-installed browser renderers, one subdirectory with a manifest.json each (server mode only)")
 	flag.Parse()
+	// Renderers exist only for the full server: delivery stores identifiers
+	// without reading the registry, and the browser demo has no renderers.
+	if flagWasSet("renderers") && (*version || *backfillAuth || *initMode || *migrateMode || *ldaMode || *importMode || *demoMode || *demoServer || *demoBundle != "") {
+		log.Fatal("error: -renderers is only accepted in server mode")
+	}
 	if len(backfillFolders) > 0 && !*backfillAuth {
 		log.Fatal("-backfill-auth-folder requires -backfill-auth")
 	}
@@ -106,9 +113,9 @@ func main() {
 			log.Fatalf("error: %v", err)
 		}
 	case *demoServer:
-		runServer(*dataDir, *addr, *port, *publicURL, *basicAuthFile, *basicAuthRealm, *sendmailBin, "", true)
+		runServer(*dataDir, *addr, *port, *publicURL, *basicAuthFile, *basicAuthRealm, *sendmailBin, "", "", true)
 	default:
-		runServer(*dataDir, *addr, *port, *publicURL, *basicAuthFile, *basicAuthRealm, *sendmailBin, *ldaSocket, false)
+		runServer(*dataDir, *addr, *port, *publicURL, *basicAuthFile, *basicAuthRealm, *sendmailBin, *ldaSocket, *rendererDir, false)
 	}
 }
 
@@ -292,7 +299,7 @@ func loadAuthMiddleware(path, realm string) (func(http.Handler) http.Handler, er
 // sendmail, and no REST API: a service worker in the browser answers /api/v1
 // from local storage (see web/ts/demo/), and this process only serves the
 // static assets and the demo seed.
-func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAuthRealm, sendmailBin, ldaSocket string, demoMode bool) {
+func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAuthRealm, sendmailBin, ldaSocket, rendererDir string, demoMode bool) {
 	if port < 1 || port > 65535 {
 		log.Fatalf("invalid port: %d", port)
 	}
@@ -310,7 +317,19 @@ func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAu
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// Read and validate the renderer registry once, before anything else is
+	// opened: a registry that fails stops startup, like the htpasswd file.
+	// The demo never has one; its empty registry still claims the prefix so
+	// that a frame URL is a 404 rather than the application shell.
+	registry, err := renderers.Load(rendererDir)
+	if err != nil {
+		log.Fatalf("error: load renderers: %v", err)
+	}
+	if n := len(registry.List()); n > 0 {
+		log.Printf("loaded %d browser renderer(s) from %s", n, rendererDir)
+	}
 	mux := http.NewServeMux()
+	mux.Handle("/renderers/", registry)
 	var tokenStore *token.Store
 
 	if demoMode {
@@ -384,6 +403,8 @@ func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAu
 			sendmailPath,
 		)
 
+		h.SetRenderers(registry)
+
 		ogenServer, err := api.NewServer(h,
 			api.WithPathPrefix("/api/v1"),
 			api.WithMiddleware(handler.MessageBodyFetchMetadata),
@@ -437,14 +458,7 @@ func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAu
 	if configScript != "" {
 		csp += " " + inlineScriptCSPHash(configScript)
 	}
-	commonMiddleware := func(h http.Handler) http.Handler {
-		h = csrf.MiddlewareOrigins(hostPolicy.Origins()...)(h)
-		return httputil.SecurityHeaders(httputil.SecurityHeadersOptions{
-			CSP:            csp,
-			ReferrerPolicy: "same-origin",
-			HSTS:           "max-age=31536000",
-		})(h)
-	}
+	commonMiddleware := securityMiddleware(csp, hostPolicy.Origins()...)
 	httpHandler := selectAuthentication(mux, authMiddleware, tokenStore, commonMiddleware)
 	httpHandler = http.MaxBytesHandler(httpHandler, maxRequestBody)
 	httpHandler = apiDiscovery(httpHandler, demoMode)
@@ -476,6 +490,20 @@ func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAu
 	log.Printf("Starting server on %s", serverAddr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Printf("Failed to start server: %v", err)
+	}
+}
+
+// securityMiddleware applies CSRF origin checks and the server-wide security
+// headers. Handlers that need different framing or CSP (the message body,
+// renderer frames) override the headers it sets.
+func securityMiddleware(csp string, origins ...string) func(http.Handler) http.Handler {
+	return func(h http.Handler) http.Handler {
+		h = csrf.MiddlewareOrigins(origins...)(h)
+		return httputil.SecurityHeaders(httputil.SecurityHeadersOptions{
+			CSP:            csp,
+			ReferrerPolicy: "same-origin",
+			HSTS:           "max-age=31536000",
+		})(h)
 	}
 }
 

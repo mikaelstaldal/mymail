@@ -42,6 +42,7 @@ var migrations = [][]string{
 		created_at TEXT NOT NULL,
 		source_message_id INTEGER
 	)`},
+	{`ALTER TABLE filters ADD COLUMN renderer_id TEXT`, `ALTER TABLE messages ADD COLUMN renderer_id TEXT`},
 }
 
 // OpenDB opens the SQLite database at path, enables foreign keys, sets the

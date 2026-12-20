@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, useId } from 'preact/hooks';
+import { useState, useEffect, useRef, useMemo, useId, useCallback } from 'preact/hooks';
 import { api, NotFoundError } from '../api/client.js';
 import { navigate, restoreMessageList } from '../router.js';
 import { showToast } from '../util/toast.js';
@@ -9,6 +9,11 @@ import { hasValidRecipient, isValidAddress } from '../util/address.js';
 import { findIcsLinks } from '../util/icslinks.js';
 import { senderParts, warningText, warningParts, revealFormatChars, attachmentReason, type MessageWarning } from '../util/phishing.js';
 import { foldContactAddress } from '../util/casefold.js';
+import { BrowserRenderer } from '../components/BrowserRenderer.js';
+import {
+  customStatus, effectiveView as resolveView, originalView as resolveOriginal, onRenderersReapplied, selectorOptions,
+  showSelector, viewOptions, type BodyMode, type LogLevel, type Renderer,
+} from '../util/renderer.js';
 import { Icon } from '../components/Icon.js';
 import type { components } from '../api/types.js';
 
@@ -286,13 +291,36 @@ export interface MessageDetailProps {
 }
 
 export function MessageDetail({ id, folders }: MessageDetailProps) {
+  const currentMessageId = useRef(id);
+  currentMessageId.current = id;
   const [msg, setMsg] = useState<MessageDetailType | null>(null);
+  const msgRef = useRef(msg);
+  msgRef.current = msg;
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [bodyView, setBodyView] = useState<'html' | 'text'>(
-    () => localStorage.getItem('preferredBodyView') === 'text' ? 'text' : 'html'
-  );
+  // 'custom' doubles as each message's default request: it shows the custom
+  // view when the message's renderer can run, and the original view otherwise.
+  const [bodyView, setBodyView] = useState<BodyMode>('custom');
+  // null while loading. Refreshed by Retry, so an open page discovers a
+  // changed revision (or a new registration) after a server restart.
+  const [renderers, setRenderers] = useState<Renderer[] | null>(null);
+  const [registryError, setRegistryError] = useState<string | null>(null);
+  const [rendererFailure, setRendererFailure] = useState<string | null>(null);
+  const [rendererRunning, setRendererRunning] = useState(false);
+  const [rendererAttempt, setRendererAttempt] = useState(0);
+  const [diagnostics, setDiagnostics] = useState<{ level: LogLevel; text: string }[]>([]);
+  const loadRenderers = useCallback(async () => {
+    try {
+      const list = await api.renderers.list();
+      setRenderers(Array.isArray(list) ? list : []);
+      setRegistryError(null);
+    } catch (e) {
+      setRenderers([]);
+      setRegistryError(`Could not load the renderer list: ${e instanceof Error ? e.message : 'request failed'}`);
+    }
+  }, []);
+  useEffect(() => { void loadRenderers(); }, [loadRenderers]);
   const [externalImages, setExternalImages] = useState(false);
   const [thread, setThread] = useState<{ total: number; truncated: boolean; items: MessageSummary[] } | null>(null);
   const [expandedThreadId, setExpandedThreadId] = useState<number | null>(null);
@@ -345,6 +373,10 @@ export function MessageDetail({ id, folders }: MessageDetailProps) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setRendererFailure(null);
+    setRendererRunning(false);
+    setDiagnostics([]);
+    setBodyView('custom');
     setNotFound(false);
     setError(null);
     setMsg(null);
@@ -413,9 +445,37 @@ export function MessageDetail({ id, folders }: MessageDetailProps) {
     return () => { cancelled = true; };
   }, [id]);
 
-  const handleBodyViewChange = (view: 'html' | 'text') => {
+  // Reapplying renderer rules (in this tab or another) may change the open
+  // message's selection; reload it and start from its new default view.
+  useEffect(() => onRenderersReapplied(ids => {
+    if (!ids.includes(id)) return;
+    api.messages.get(id).then(m => {
+      if (currentMessageId.current !== id) return;
+      if (msgRef.current?.renderer_id !== m.renderer_id) {
+        setRendererFailure(null);
+        setDiagnostics([]);
+        setBodyView('custom');
+        setRendererAttempt(n => n + 1);
+      }
+      setMsg(previous => previous ? { ...previous, renderer_id: m.renderer_id, renderer_eligible: m.renderer_eligible } : m);
+    }).catch(() => { /* the next open shows the current state */ });
+  }), [id]);
+
+  // The stored preference is updated only by choosing HTML or Plain; the
+  // custom mode is never a preference. Choosing the custom option again
+  // remounts the renderer, which is a fresh invocation.
+  const handleBodyViewChange = (view: BodyMode) => {
     setBodyView(view);
-    localStorage.setItem('preferredBodyView', view);
+    if (view !== 'custom') localStorage.setItem('preferredBodyView', view);
+  };
+
+  const handleRendererRetry = async () => {
+    setRendererFailure(null);
+    setDiagnostics([]);
+    setRenderers(null);
+    setBodyView('custom');
+    await loadRenderers();
+    setRendererAttempt(n => n + 1);
   };
 
   const handleExpandThread = async (entryId: number) => {
@@ -780,10 +840,12 @@ export function MessageDetail({ id, folders }: MessageDetailProps) {
   if (!msg) return null;
 
   const folderId = msg.folder_id;
-  const hasHtml = msg.body_html !== '';
-  const hasText = msg.body_text !== '';
-  const hasBoth = hasHtml && hasText;
-  const effectiveView = hasBoth ? bodyView : (hasHtml ? 'html' : 'text');
+  const renderer = renderers?.find(r => r.id === msg.renderer_id);
+  const custom = customStatus(msg.renderer_id, msg.renderer_eligible, renderers, rendererFailure ?? registryError);
+  const bodyOptions = viewOptions(msg.body_html, msg.body_text, custom);
+  const originalView = resolveOriginal(msg.body_html, msg.body_text, localStorage.getItem('preferredBodyView'));
+  const effectiveView = resolveView(bodyView, bodyOptions, custom, originalView);
+  const rendererInProgress = effectiveView === 'custom' && (custom.kind === 'loading' || rendererRunning);
 
   const moveFolders = folders.filter(f => f.id !== folderId && !NO_MOVE_DEST_IDS.has(f.id));
   const canMove = !MANAGED_FOLDER_IDS.has(folderId);
@@ -948,21 +1010,52 @@ export function MessageDetail({ id, folders }: MessageDetailProps) {
           </span>
         )}
         <span class="ml-auto" />
-        {hasBoth && (
-          <div class="body-toggle">
-            <span>HTML</span>
-            <label class="body-toggle-control">
-              <input
-                type="checkbox"
-                role="switch"
-                aria-label="Plain text"
-                checked={effectiveView === 'text'}
-                onChange={e => handleBodyViewChange((e.target as HTMLInputElement).checked ? 'text' : 'html')}
-              />
-              <span class="body-toggle-track" aria-hidden="true" />
-            </label>
-            <span>Plain</span>
+        {showSelector(msg.renderer_id, renderers) && (
+          <label class="renderer-selector">Renderer <select aria-label="Renderer" value={msg.renderer_id ?? ''} onChange={e => {
+            const select = e.currentTarget;
+            const previous = msg.renderer_id ?? '';
+            const value = select.value || null;
+            api.messages.setRenderer(id, value).then(() => {
+              if (currentMessageId.current !== id) return;
+              setMsg(m => m && m.id === id ? { ...m, renderer_id: value } : m);
+              setRendererFailure(null);
+              setDiagnostics([]);
+              // Selecting a renderer opens its view at once; None returns to
+              // the original view, since the custom option disappears.
+              setBodyView('custom');
+              setRendererAttempt(n => n + 1);
+            }).catch(err => {
+              // A rejection leaves the selection unchanged and says why.
+              select.value = previous;
+              showToast(`Renderer not changed: ${err instanceof Error ? err.message : 'request failed'}`);
+            });
+          }}>
+            {selectorOptions(msg.renderer_id, msg.renderer_eligible, renderers).map(o => (
+              <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>
+            ))}
+          </select></label>
+        )}
+        {bodyOptions.length >= 2 && (
+          <div role="radiogroup" aria-label="Body view" class="renderer-view-control">
+            {bodyOptions.map(o => (
+              <label key={o.mode} class={o.disabled ? 'disabled' : undefined}>
+                <input type="radio" name="body-view" value={o.mode} checked={effectiveView === o.mode}
+                  disabled={o.disabled} onChange={() => handleBodyViewChange(o.mode)} />
+                {o.label}
+              </label>
+            ))}
           </div>
+        )}
+        {rendererInProgress && (
+          // Cancel shows the original without clearing the stored selection;
+          // the custom option stays enabled for a fresh invocation.
+          <button class="btn btn-ghost btn-sm" onClick={() => setBodyView(originalView)}>Cancel</button>
+        )}
+        {custom.explanation !== null && (
+          <span role="status" class="renderer-status">
+            {custom.explanation}
+            {custom.retry && <button class="btn btn-ghost btn-sm" onClick={() => void handleRendererRetry()}>Retry</button>}
+          </span>
         )}
         {folderId !== DRAFTS_ID && (
           <button
@@ -1176,7 +1269,19 @@ export function MessageDetail({ id, folders }: MessageDetailProps) {
 
       <div class="msg-detail-body" ref={bodyRef}>
         <WarningBanner warnings={msg.warnings} />
-        {effectiveView === 'html' ? (
+        {effectiveView === 'custom' ? (
+          custom.kind === 'runnable' && renderer ? (
+            <BrowserRenderer
+              key={`${id}:${renderer.id}:${renderer.revision}:${rendererAttempt}`}
+              message={msg}
+              renderer={renderer}
+              onStart={() => { setDiagnostics([]); setRendererRunning(true); }}
+              onDiagnostic={(level, text) => setDiagnostics(d => [...d, { level, text }])}
+              onComplete={() => setRendererRunning(false)}
+              onFailure={text => { setRendererRunning(false); setRendererFailure(text); }}
+            />
+          ) : <div class="renderer-placeholder">Loading renderer…</div>
+        ) : effectiveView === 'html' ? (
           <>
             {msg.has_external_images && !externalImages && (
               <div class="external-images-bar">
@@ -1193,6 +1298,13 @@ export function MessageDetail({ id, folders }: MessageDetailProps) {
           </>
         ) : (
           <pre class="body-text">{msg.body_text}</pre>
+        )}
+        {diagnostics.length > 0 && (
+          // Untrusted renderer text, shown as plain text only; never sent or stored.
+          <details class="renderer-diagnostics">
+            <summary>Renderer diagnostics ({diagnostics.length})</summary>
+            <pre>{diagnostics.map(d => `${d.level}: ${d.text}`).join('\n')}</pre>
+          </details>
         )}
       </div>
 

@@ -2190,3 +2190,21 @@ html, body {
 .thread-from { white-space: normal; overflow: visible; }
 .attachment-risk { font-weight: 700; }
 .attachment-link[role="button"] { cursor: pointer; }
+
+/* Custom browser renderers (spec/features/browser-renderers.md). The frame has a
+   fixed size: it fills the message pane's available height and scrolls internally;
+   the protocol has no resize message. */
+.browser-renderer { flex: 1; min-height: 320px; display: flex; }
+.browser-renderer .renderer-frame { flex: 1; width: 100%; min-height: 320px; border: 0; display: block; }
+.renderer-placeholder { flex: 1; padding: 16px; color: var(--text-secondary); font-size: 0.8rem; }
+.renderer-diagnostics { flex-shrink: 0; margin: 8px 16px; font-size: 0.75rem; }
+.renderer-diagnostics pre { max-height: 160px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 4px 0 0; }
+
+/* The body view control: a segmented radio group (HTML / Plain / custom). */
+.renderer-view-control { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; font-size: 0.8rem; }
+.renderer-view-control label { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }
+.renderer-view-control label + label { border-left: 1px solid var(--border); }
+.renderer-view-control label.disabled { cursor: default; opacity: 0.6; }
+.renderer-view-control label:has(input:checked) { background: var(--surface-bg); font-weight: 600; }
+.renderer-selector { display: inline-flex; align-items: center; gap: 4px; font-size: 0.8rem; }
+.renderer-status { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--text-secondary); max-width: 40ch; overflow-wrap: anywhere; }

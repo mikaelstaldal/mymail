@@ -24,8 +24,14 @@ func scanFilter(scan func(dest ...any) error) (oas.Filter, error) {
 	var action string
 	var folderID sql.NullInt64
 	var stop int
-	if err := scan(&f.ID, &f.Position, &f.Name, &f.MatchFrom, &f.MatchTo, &f.MatchSubject, &action, &folderID, &stop); err != nil {
+	var renderer sql.NullString
+	if err := scan(&f.ID, &f.Position, &f.Name, &f.MatchFrom, &f.MatchTo, &f.MatchSubject, &action, &folderID, &stop, &renderer); err != nil {
 		return oas.Filter{}, err
+	}
+	if renderer.Valid {
+		f.RendererID = oas.NewOptNilString(renderer.String)
+	} else {
+		f.RendererID.SetToNull()
 	}
 	f.Action = oas.FilterAction(action)
 	if folderID.Valid {
@@ -37,7 +43,7 @@ func scanFilter(scan func(dest ...any) error) (oas.Filter, error) {
 	return f, nil
 }
 
-const filterSelectSQL = `SELECT id, position, name, match_from, match_to, match_subject, action, folder_id, stop FROM filters`
+const filterSelectSQL = `SELECT id, position, name, match_from, match_to, match_subject, action, folder_id, stop, renderer_id FROM filters`
 
 // ListFilters returns all filters ordered by position ASC, id ASC.
 func (r *FilterRepository) ListFilters(ctx context.Context) ([]oas.Filter, error) {
@@ -73,7 +79,7 @@ func validateFilter(f oas.Filter) error {
 		return ErrInvalidFilter
 	}
 	switch f.Action {
-	case oas.FilterActionMove, oas.FilterActionTrash, oas.FilterActionMarkRead, oas.FilterActionDrop:
+	case oas.FilterActionMove, oas.FilterActionTrash, oas.FilterActionMarkRead, oas.FilterActionDrop, oas.FilterActionUseRenderer:
 	default:
 		return ErrInvalidAction
 	}
@@ -82,6 +88,20 @@ func validateFilter(f oas.Filter) error {
 		if !ok || (fid != 1 && fid != 4 && fid != 7 && fid < 100) {
 			return ErrInvalidFolderTarget
 		}
+	}
+	if f.Action == oas.FilterActionUseRenderer {
+		if _, ok := f.RendererID.Get(); !ok {
+			return ErrInvalidFilter
+		}
+	} else if _, ok := f.RendererID.Get(); ok {
+		return ErrInvalidFilter
+	}
+	return nil
+}
+
+func rendererIDArg(id oas.OptNilString) any {
+	if v, ok := id.Get(); ok {
+		return v
 	}
 	return nil
 }
@@ -120,10 +140,10 @@ func (r *FilterRepository) CreateFilter(ctx context.Context, f oas.Filter, pos o
 	}
 
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO filters (position, name, match_from, match_to, match_subject, action, folder_id, stop)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO filters (position, name, match_from, match_to, match_subject, action, folder_id, stop, renderer_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.Position, f.Name, f.MatchFrom, f.MatchTo, f.MatchSubject,
-		string(f.Action), folderIDArg(f.FolderID), boolToInt(f.Stop),
+		string(f.Action), folderIDArg(f.FolderID), boolToInt(f.Stop), rendererIDArg(f.RendererID),
 	)
 	if err != nil {
 		return oas.Filter{}, err
@@ -147,9 +167,9 @@ func (r *FilterRepository) UpdateFilter(ctx context.Context, id int64, f oas.Fil
 
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE filters SET position = ?, name = ?, match_from = ?, match_to = ?, match_subject = ?,
-		 action = ?, folder_id = ?, stop = ? WHERE id = ?`,
+		 action = ?, folder_id = ?, stop = ?, renderer_id = ? WHERE id = ?`,
 		f.Position, f.Name, f.MatchFrom, f.MatchTo, f.MatchSubject,
-		string(f.Action), folderIDArg(f.FolderID), boolToInt(f.Stop), id,
+		string(f.Action), folderIDArg(f.FolderID), boolToInt(f.Stop), rendererIDArg(f.RendererID), id,
 	)
 	if err != nil {
 		return oas.Filter{}, err

@@ -62,6 +62,8 @@ type DBMessage struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 
+	RendererID           sql.NullString
+	RendererEligible     bool
 	SenderAuthentication string
 }
 
@@ -93,6 +95,8 @@ func (m *DBMessage) ToOASMessage(attachments []oas.AttachmentMeta) *oas.MessageD
 	}
 	return &oas.MessageDetail{
 		ID:                m.ID,
+		RendererID:        nullStringToNilString(m.RendererID),
+		RendererEligible:  m.RendererEligible,
 		FolderID:          m.FolderID,
 		MessageID:         nullStringToNilString(m.MessageID),
 		InReplyTo:         nullStringToNilString(m.InReplyTo),

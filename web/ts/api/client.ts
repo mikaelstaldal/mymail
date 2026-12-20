@@ -1,3 +1,4 @@
+import type { Renderer } from '../util/renderer.js';
 import { showNetworkErrorToast } from '../util/toast.js';
 import type { components, paths } from './types.js';
 
@@ -161,6 +162,8 @@ export const api = {
     deleteSingle: (id: number) =>
       request<void>('DELETE', `/messages/${id}`),
 
+    setRenderer: (id: number, renderer_id: string | null) => request<void>('PUT', `/messages/${id}/renderer`, { renderer_id }),
+    reapplyRenderers: (ids: number[]) => request<void>('POST', '/messages/reapply-renderers', { ids }),
     bulkUpdate: (ids: number[], updates: { read?: boolean; flagged?: boolean }) =>
       request<{ updated: number }>('PATCH', '/messages', { ids, ...updates }),
 
@@ -245,6 +248,8 @@ export const api = {
     reorder: (ids: number[]) =>
       request<{ updated: number }>('PATCH', '/identities/reorder', { ids }),
   },
+
+  renderers: { list: () => request<Renderer[]>('GET', '/renderers') },
 
   filters: {
     list: () =>

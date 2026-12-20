@@ -128,12 +128,17 @@ func runCore(db *sql.DB, rawBytes []byte) int {
 		return 75
 	}
 
+	var rendererID any
 	markRead := false
 	for _, f := range filters {
 		if !filterMatches(pm, f) {
 			continue
 		}
 		switch f.Action {
+		case oas.FilterActionUseRenderer:
+			if id, ok := f.RendererID.Get(); ok {
+				rendererID = id
+			}
 		case oas.FilterActionDrop:
 			log.Printf("lda: dropped from=%s message_id=%s", pm.FromAddr, *pm.MessageID)
 			return 0
@@ -216,13 +221,13 @@ func runCore(db *sql.DB, rawBytes []byte) int {
 				from_addr, to_addr, cc_addr, bcc_addr, reply_to_addr, subject,
 				date, body_text, body_html, raw, read, flagged,
 				has_attachments, has_external_images,
-				send_failure_count, created_at, updated_at, sender_authentication, auth_generation, content_fingerprint
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?)`,
+				send_failure_count, created_at, updated_at, sender_authentication, auth_generation, content_fingerprint, renderer_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
 			folderID, *pm.MessageID, inReplyToVal, refsVal,
 			pm.FromAddr, pm.ToAddr, pm.CcAddr, pm.BccAddr, pm.ReplyToAddr, pm.Subject,
 			dateStr, pm.BodyText, pm.BodyHTML, rawBytes, boolInt(markRead),
 			boolInt(len(pm.Attachments) > 0), boolInt(pm.HasExternalImages),
-			now, now, senderauth.Encode(senderauth.Parse(rawBytes, authHost)), authGeneration, fingerprint[:],
+			now, now, senderauth.Encode(senderauth.Parse(rawBytes, authHost)), authGeneration, fingerprint[:], rendererID,
 		)
 		if err != nil {
 			return err
@@ -426,4 +431,26 @@ func senderASCIILower(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// RendererSelection evaluates only presentation actions, preserving stop and drop boundaries.
+func RendererSelection(pm *model.ParsedMessage, filters []oas.Filter) *string {
+	var selected *string
+	for _, f := range filters {
+		if !filterMatches(pm, f) {
+			continue
+		}
+		if f.Action == oas.FilterActionDrop {
+			return nil
+		}
+		if f.Action == oas.FilterActionUseRenderer {
+			if id, ok := f.RendererID.Get(); ok {
+				selected = &id
+			}
+		}
+		if f.Stop {
+			break
+		}
+	}
+	return selected
 }

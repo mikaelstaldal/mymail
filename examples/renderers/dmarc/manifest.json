@@ -1,0 +1,8 @@
+{
+  "id": "dmarc",
+  "name": "DMARC report",
+  "revision": "2026-12-20.1",
+  "protocol": 1,
+  "permissions": { "raw": false },
+  "scripts": ["zip.js", "xml.js", "render.js"]
+}

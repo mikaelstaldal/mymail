@@ -1839,3 +1839,133 @@ test('own identities use Unicode identity equivalence and identity changes remov
   assert.equal((await call(state, 'PUT', `/identities/${second.body.id}`, { address: 'third@exämple.se' })).status, 200);
   assert.equal(state.blockedSenders.length, 0);
 });
+
+// ---------------------------------------------------------------------------
+// Browser renderers — parity with internal/handler/renderers.go against an
+// empty registry (the demo has no renderers; spec/REQUIREMENTS.md § Demo Mode)
+// ---------------------------------------------------------------------------
+
+const REPORT_RAW = 'From: reports@example.com\r\nTo: me@example.com\r\nSubject: Report Domain\r\n\r\nbody';
+
+test('GET /renderers is an empty registry', async () => {
+  const res = await call(newState(), 'GET', '/renderers');
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, []);
+});
+
+test('a use_renderer filter is rejected as unregistered; renderer_id needs that action', async () => {
+  const state = newState();
+  for (const body of [
+    { match_from: 'a@b', action: 'use_renderer', renderer_id: 'dmarc' },
+    { match_from: 'a@b', action: 'use_renderer' },
+    { match_from: 'a@b', action: 'trash', renderer_id: 'dmarc' },
+  ]) {
+    assert.equal((await call(state, 'POST', '/filters', body)).status, 400, JSON.stringify(body));
+  }
+  assert.equal(state.filters.length, 0);
+  const ok = await call(state, 'POST', '/filters', { match_from: 'a@b', action: 'trash', renderer_id: null });
+  assert.equal(ok.status, 201);
+  assert.equal(ok.body.renderer_id, null, 'filters report renderer_id');
+});
+
+test('message detail reports renderer_id and renderer_eligible', async () => {
+  const state = newState([
+    message({ id: 1, rendererId: 'gone' }),
+    message({ id: 2, folderId: 3, raw: null }),
+    message({ id: 3, folderId: 5 }),
+    message({ id: 4, raw: null }),
+    message({ id: 5, folderId: 4 }),
+  ]);
+  const detail = async (id) => (await call(state, 'GET', `/messages/${id}`)).body;
+  assert.equal((await detail(1)).renderer_id, 'gone');
+  assert.equal((await detail(1)).renderer_eligible, true);
+  assert.equal((await detail(2)).renderer_id, null);
+  for (const id of [2, 3, 4]) assert.equal((await detail(id)).renderer_eligible, false, `message ${id}`);
+  assert.equal((await detail(5)).renderer_eligible, true, 'Trash is eligible');
+});
+
+test('PUT /messages/{id}/renderer rejects every identifier and clears on any message', async () => {
+  const state = newState([message({ id: 1, rendererId: 'old' }), message({ id: 2, folderId: 3, raw: null, rendererId: 'old' })]);
+  assert.equal((await call(state, 'PUT', '/messages/1/renderer', { renderer_id: 'dmarc' })).status, 400);
+  assert.equal((await call(state, 'PUT', '/messages/1/renderer', {})).status, 400, 'renderer_id is required');
+  assert.equal((await call(state, 'PUT', '/messages/99/renderer', { renderer_id: 'dmarc' })).status, 400,
+    'registration is checked before existence, as on the server');
+  assert.equal(state.messages[0].rendererId, 'old');
+  const cleared = await call(state, 'PUT', '/messages/2/renderer', { renderer_id: null });
+  assert.equal(cleared.status, 204, 'clearing ignores eligibility');
+  assert.equal(cleared.body, null);
+  assert.equal(state.messages[1].rendererId, null);
+  assert.equal((await call(state, 'PUT', '/messages/99/renderer', { renderer_id: null })).status, 404);
+});
+
+test('reapply-renderers validates every message before changing any', async () => {
+  const state = newState([
+    message({ id: 1, rendererId: 'old', raw: REPORT_RAW }),
+    message({ id: 2, folderId: 3, raw: null }),
+    message({ id: 3, folderId: 5, raw: REPORT_RAW }),
+    message({ id: 4, raw: 'not a header line\r\n\r\nbody' }),
+  ]);
+  const post = (ids) => call(state, 'POST', '/messages/reapply-renderers', { ids });
+  for (const [ids, status] of [
+    [[], 400], [['1'], 400], [[1, 99], 404], [[1, 2], 400], [[1, 3], 400], [[1, 4], 400],
+    [Array(1001).fill(1), 400],
+  ]) {
+    assert.equal((await post(ids)).status, status, JSON.stringify(ids).slice(0, 40));
+    assert.equal(state.messages[0].rendererId, 'old', 'a rejected request changes nothing');
+  }
+  const ok = await post(Array(1000).fill(1));
+  assert.equal(ok.status, 204, 'duplicates count toward the cap but are evaluated once');
+  assert.equal(state.messages[0].rendererId, null, 'no renderer filter clears the selection');
+});
+
+test('reapply-renderers applies only renderer actions, from the stored raw headers', async () => {
+  // Filters can only gain a use_renderer action by import into the store; the
+  // identifier is stored even though nothing is registered, as on the server.
+  const state = newState([
+    message({ id: 1, raw: REPORT_RAW, fromAddr: 'other@unrelated.example', subject: 'stored' }),
+    message({ id: 2, raw: 'From: x@unrelated.example\r\nSubject: hi\r\n\r\nb', rendererId: 'old',
+      fromAddr: 'reports@example.com', subject: 'Report Domain' }),
+  ]);
+  state.folders.push({ id: 100, name: 'Reports', slug: 'reports', position: 9, createdAt: '2026-01-01T00:00:00Z' });
+  state.filters.push(
+    filter({ id: 1, position: 0, matchFrom: 'example.com', action: 'move', folderId: 100, stop: false }),
+    filter({ id: 2, position: 1, matchFrom: 'example.com', action: 'mark_read', stop: false }),
+    filter({ id: 3, position: 2, matchSubject: 'report domain', action: 'use_renderer', rendererId: 'dmarc', stop: false }),
+  );
+  assert.equal((await call(state, 'POST', '/messages/reapply-renderers', { ids: [1, 2] })).status, 204);
+  assert.equal(state.messages[0].rendererId, 'dmarc', 'matched on the raw From and Subject, not the columns');
+  assert.equal(state.messages[1].rendererId, null);
+  assert.equal(state.messages[0].folderId, 1, 'move is not executed');
+  assert.equal(state.messages[0].read, false, 'mark_read is not executed');
+
+  // A matching drop clears the selection, whatever its stop flag, and keeps the mail.
+  state.filters.push(filter({ id: 4, position: 3, matchFrom: 'reports@example.com', action: 'drop', stop: false }));
+  assert.equal((await call(state, 'POST', '/messages/reapply-renderers', { ids: [1] })).status, 204);
+  assert.equal(state.messages[0].rendererId, null);
+  assert.equal(state.messages.length, 2);
+
+  // A stopping rule before the renderer rule is a boundary.
+  state.filters.splice(3, 1);
+  state.filters[1].stop = true;
+  await call(state, 'POST', '/messages/reapply-renderers', { ids: [1] });
+  assert.equal(state.messages[0].rendererId, null);
+  state.filters[1].stop = false;
+  await call(state, 'POST', '/messages/reapply-renderers', { ids: [1] });
+  assert.equal(state.messages[0].rendererId, 'dmarc');
+
+  // Several From fields match no sender criterion, as in lda.senderMatches.
+  state.messages[0].raw = 'From: reports@example.com\r\nFrom: reports@example.com\r\nSubject: Report Domain\r\n\r\nb';
+  state.filters[2].matchSubject = '';
+  state.filters[2].matchFrom = 'reports@example.com';
+  await call(state, 'POST', '/messages/reapply-renderers', { ids: [1] });
+  assert.equal(state.messages[0].rendererId, null);
+});
+
+test('applyFilters reports the last matching renderer, and none for a drop', () => {
+  const msg = { fromAddr: 'a@example.com', toAddr: '', ccAddr: '', subject: 's' };
+  const r = (id, rendererId, stop = false) => filter({ id, action: 'use_renderer', rendererId, matchFrom: 'example.com', stop });
+  assert.equal(applyFilters(msg, [r(1, 'one'), r(2, 'two')], new Set([1])).rendererId, 'two');
+  assert.equal(applyFilters(msg, [r(1, 'one', true), r(2, 'two')], new Set([1])).rendererId, 'one');
+  assert.equal(applyFilters(msg, [r(1, 'one'), filter({ id: 2, action: 'drop', matchFrom: 'example.com', stop: false })],
+    new Set([1])).rendererId, undefined);
+});

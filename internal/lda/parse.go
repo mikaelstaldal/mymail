@@ -99,18 +99,9 @@ func ParseMessage(raw []byte) (*model.ParsedMessage, error) {
 	}
 	refs = truncateRefs(refs)
 
-	fromFields := senderauth.Fields(msg.Header, "From")
-	fromAddr := decodeFromFields(fromFields)
-	var fromAddresses []string
-	if address := senderauth.SingleFrom(msg.Header, dec); address != "" {
-		fromAddresses = append(fromAddresses, address)
-	}
-	toAddr := service.DecodeAddressHeader(msg.Header.Get("To"))
-	ccAddr := service.DecodeAddressHeader(msg.Header.Get("Cc"))
+	fh := parseFilterHeaders(msg.Header, dec)
 	bccAddr := service.DecodeAddressHeader(msg.Header.Get("Bcc"))
 	replyToAddr := service.DecodeAddressHeader(msg.Header.Get("Reply-To"))
-
-	subject, _ := dec.DecodeHeader(msg.Header.Get("Subject"))
 
 	bodyBytes, err := io.ReadAll(msg.Body)
 	if err != nil {
@@ -161,13 +152,13 @@ func ParseMessage(raw []byte) (*model.ParsedMessage, error) {
 	}
 
 	return &model.ParsedMessage{
-		FromAddr:          fromAddr,
-		FromAddresses:     fromAddresses,
-		ToAddr:            toAddr,
-		CcAddr:            ccAddr,
+		FromAddr:          fh.FromAddr,
+		FromAddresses:     fh.FromAddresses,
+		ToAddr:            fh.ToAddr,
+		CcAddr:            fh.CcAddr,
 		BccAddr:           bccAddr,
 		ReplyToAddr:       replyToAddr,
-		Subject:           subject,
+		Subject:           fh.Subject,
 		Date:              date,
 		MessageID:         messageID,
 		InReplyTo:         inReplyTo,
@@ -178,6 +169,43 @@ func ParseMessage(raw []byte) (*model.ParsedMessage, error) {
 		HasExternalImages: sanitize.HasExternalImages(bodyHTML),
 		Headers:           map[string][]string(msg.Header),
 	}, nil
+}
+
+// ParseFilterHeaders parses only the header of a raw RFC 5322 message, and
+// returns a ParsedMessage holding exactly the fields filter matching reads
+// (FromAddr, FromAddresses, ToAddr, CcAddr and Subject), computed by the same
+// code as ParseMessage. Every other field is zero. It fails where
+// ParseMessage fails before reaching the body: an oversized message or a
+// header that does not parse. It does not decode MIME parts or sanitize HTML,
+// so it is cheap enough to run on many stored messages inside a transaction.
+func ParseFilterHeaders(raw []byte) (*model.ParsedMessage, error) {
+	if len(raw) > MaxMessageBytes {
+		return nil, fmt.Errorf("message exceeds %d bytes", MaxMessageBytes)
+	}
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	fh := parseFilterHeaders(msg.Header, service.NewWordDecoder())
+	return &fh, nil
+}
+
+// parseFilterHeaders computes the header fields that filter matching reads.
+// It is the single implementation shared by ParseMessage (delivery) and
+// ParseFilterHeaders (renderer reapplication), so that the two match alike.
+func parseFilterHeaders(h mail.Header, dec *mime.WordDecoder) model.ParsedMessage {
+	var fromAddresses []string
+	if address := senderauth.SingleFrom(h, dec); address != "" {
+		fromAddresses = append(fromAddresses, address)
+	}
+	subject, _ := dec.DecodeHeader(h.Get("Subject"))
+	return model.ParsedMessage{
+		FromAddr:      decodeFromFields(senderauth.Fields(h, "From")),
+		FromAddresses: fromAddresses,
+		ToAddr:        service.DecodeAddressHeader(h.Get("To")),
+		CcAddr:        service.DecodeAddressHeader(h.Get("Cc")),
+		Subject:       subject,
+	}
 }
 
 // --- MIME traversal ---

@@ -22,6 +22,7 @@ PORT=8090
 # Reusing one is how an "empty" run silently becomes a run against whatever the
 # last one left behind.
 DATA_DIR=$(mktemp -d)
+RENDERERS_DIR=$(mktemp -d)
 
 SERVER_PID=
 
@@ -31,6 +32,7 @@ cleanup() {
         wait "$SERVER_PID" 2>/dev/null || true
     fi
     rm -rf "$DATA_DIR"
+    rm -rf "$RENDERERS_DIR"
 }
 
 trap cleanup EXIT
@@ -67,6 +69,9 @@ trap cleanup EXIT
 # Re-raising via `exit` rather than adding the signals to the EXIT trap's list:
 # listing them there runs cleanup twice, once per trap.
 trap 'exit 1' INT TERM PIPE
+
+cp -R e2e/fixtures/renderers/hostile "$RENDERERS_DIR/hostile"
+cp -R examples/renderers/dmarc "$RENDERERS_DIR/dmarc"
 
 if [ ! -x "$BINARY" ]; then
     echo "$BINARY not found or not executable — run ./build.sh first" >&2
@@ -115,6 +120,43 @@ Content-Type: text/html; charset=utf-8
 <a>Index zero</a><a href="https://destination.example.org/path?x=1&amp;y=2">https://example.com</a>
 MAIL
 
+# Independent received messages select hostile fixture behavior by subject
+# (see e2e/fixtures/renderers/hostile/render.js; the spec selects the renderer).
+for mode in throw wait navigate link spoof protocol oversized late-error late-oversized bad-log \
+    delayed navigate-late extra-field ready-again duplicate big-message stale \
+    log-flood log-bytes; do
+    "$BINARY" -lda -data "$DATA_DIR" <<MAIL >/dev/null
+From: attacker@example.org
+To: e2e@example.com
+Subject: renderer:$mode
+Message-ID: <renderer-$mode@example.org>
+Content-Type: text/plain; charset=utf-8
+
+Original renderer fixture body.
+MAIL
+done
+
+# The confinement probe reads the input contract, so it gets an attachment.
+"$BINARY" -lda -data "$DATA_DIR" <<'MAIL' >/dev/null
+From: attacker@example.org
+To: e2e@example.com
+Subject: renderer:confinement
+Message-ID: <renderer-confinement@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: text/plain; charset=utf-8
+
+Original renderer fixture body.
+--b
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="probe.bin"
+
+0123456789
+--b--
+MAIL
+
 # -public-url must match the baseURL origin in e2e/playwright.config.ts, or CSRF
 # rejects mutating requests with 403.
 #
@@ -143,7 +185,7 @@ MAIL
 # but note that it makes a send *appear* to succeed. A future spec that asserts
 # on outgoing mail needs a recording stub rather than this.
 "$BINARY" -port "$PORT" -data "$DATA_DIR" -public-url "http://localhost:${PORT}" \
-    -sendmail /bin/true &
+    -sendmail /bin/true -renderers "$RENDERERS_DIR" &
 SERVER_PID=$!
 
 # /api/v1/folders answers on a freshly initialised database — it returns the

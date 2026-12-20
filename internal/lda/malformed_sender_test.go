@@ -1,12 +1,13 @@
-package lda
+package lda_test
 
 import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/mikaelstaldal/mymail/internal/lda"
 	"net/http"
-	"net/mail"
 	"net/http/httptest"
+	"net/mail"
 	"testing"
 
 	oas "github.com/mikaelstaldal/mymail/internal/api"
@@ -21,7 +22,7 @@ import (
 // (GET /messages/{id}), as the web UI does.
 func senderDeliverAndRead(t *testing.T, db *sql.DB, raw, msgID string) (string, oas.MessageDetail) {
 	t.Helper()
-	require.Equal(t, 0, runCore(db, []byte(raw)))
+	require.Equal(t, 0, lda.RunCoreForTest(db, []byte(raw)))
 	var id int64
 	var from string
 	require.NoError(t, db.QueryRow(`SELECT id, from_addr FROM messages WHERE message_id = ?`, msgID).Scan(&id, &from))
@@ -82,7 +83,7 @@ func TestMalformedFromMustNotStoreDisplayNameAsSender(t *testing.T) {
 	// Control: a well-formed attacker address with an innocuous name is
 	// flagged first_time_sender, and the stored address is the attacker's.
 	t.Run("control: well-formed attacker address", func(t *testing.T) {
-		db := openLDATestDB(t)
+		db := lda.OpenLDATestDBForTest(t)
 		senderSeedSentToCEO(t, db)
 		from, d := senderDeliverAndRead(t, db, `From: "Bank CEO" <xy@attacker.example>`+fmt.Sprintf(senderBEC, "ctl@x"), "ctl@x")
 		assert.Equal(t, `Bank CEO <xy@attacker.example>`, from)
@@ -96,7 +97,7 @@ func TestMalformedFromMustNotStoreDisplayNameAsSender(t *testing.T) {
 		{"trailing-dot domain", `"ceo@bank.com" <evil@attacker.example.>`},
 	} {
 		t.Run("known correspondent: "+tc.name, func(t *testing.T) {
-			db := openLDATestDB(t)
+			db := lda.OpenLDATestDBForTest(t)
 			senderSeedSentToCEO(t, db)
 			from, d := senderDeliverAndRead(t, db, "From: "+tc.from+fmt.Sprintf(senderBEC, "bec@x"), "bec@x")
 			assert.NotEqual(t, "ceo@bank.com", from, "attacker's display name stored as the sender address")
@@ -105,14 +106,14 @@ func TestMalformedFromMustNotStoreDisplayNameAsSender(t *testing.T) {
 	}
 
 	t.Run("no addr-spec at all", func(t *testing.T) {
-		db := openLDATestDB(t)
+		db := lda.OpenLDATestDBForTest(t)
 		from, d := senderDeliverAndRead(t, db, `From: "Bank Security" <a@b..c>`+fmt.Sprintf(senderBEC, "nos@x"), "nos@x")
 		assert.NotEqual(t, "Bank Security", from)
 		assert.Contains(t, senderKinds(d), "malformed_sender")
 	})
 
 	t.Run("several mailboxes in From", func(t *testing.T) {
-		db := openLDATestDB(t)
+		db := lda.OpenLDATestDBForTest(t)
 		from, d := senderDeliverAndRead(t, db, `From: x@evil.com, "Bank" <ceo@bank.com>`+fmt.Sprintf(senderBEC, "multi@x"), "multi@x")
 		assert.Equal(t, `x@evil.com, Bank <ceo@bank.com>`, from)
 		assert.Contains(t, senderKinds(d), "malformed_sender")
@@ -130,7 +131,7 @@ func TestMalformedFromMustNotStoreDisplayNameAsSender(t *testing.T) {
 			"<p><a href=\"https://evil.example/login\">mydomain.com</a></p>\r\n"
 	}
 	ownSetup := func(t *testing.T) *sql.DB {
-		db := openLDATestDB(t)
+		db := lda.OpenLDATestDBForTest(t)
 		_, err := db.Exec(`INSERT INTO identities(name,address,is_default,position) VALUES('Me','me@mydomain.com',1,0);
 			UPDATE spam_filter_settings SET trusted_checker_host='checker', enabled=0 WHERE id=1`)
 		require.NoError(t, err)
@@ -155,7 +156,7 @@ func TestMalformedFromMustNotStoreDisplayNameAsSender(t *testing.T) {
 	// A well-formed spoof must keep its display name quoted when stored, or
 	// the stored string no longer parses and every sender check is skipped.
 	t.Run("quoted display name containing an address", func(t *testing.T) {
-		db := openLDATestDB(t)
+		db := lda.OpenLDATestDBForTest(t)
 		from, d := senderDeliverAndRead(t, db, `From: "boss@company.org" <evil@example.com>`+fmt.Sprintf(senderBEC, "boss@x"), "boss@x")
 		assert.Equal(t, `"boss@company.org" <evil@example.com>`, from)
 		assert.Equal(t, []string{"display_name_address", "first_time_sender"}, senderKinds(d))
@@ -174,7 +175,7 @@ func TestSecondFromFieldCannotBorrowDMARCPass(t *testing.T) {
 			"<p><a href=\"https://evil.example/login\">example.com</a></p>\r\n"
 	}
 	setup := func(t *testing.T) *sql.DB {
-		db := openLDATestDB(t)
+		db := lda.OpenLDATestDBForTest(t)
 		_, err := db.Exec(`INSERT INTO identities(name,address,is_default,position) VALUES('Me','own@example.com',1,0);
 			UPDATE spam_filter_settings SET trusted_checker_host='checker', enabled=0 WHERE id=1`)
 		require.NoError(t, err)
@@ -219,7 +220,7 @@ func TestDecodeFromFields(t *testing.T) {
 		{"empty group", []string{"undisclosed:;", "ceo@bank.com"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := decodeFromFields(tc.fields)
+			got := lda.DecodeFromFieldsForTest(tc.fields)
 			assert.Equal(t, tc.want, got)
 			if len(tc.fields) > 1 {
 				_, err := mail.ParseAddress(got)
@@ -234,7 +235,7 @@ func TestDecodeFromFields(t *testing.T) {
 func TestFormatCharacterInSenderAddress(t *testing.T) {
 	for _, from := range []string{"PayPal <\u202emoc.lapyap@ecivres>", "Support <service@\u202emoc.lapyap>"} {
 		t.Run(from, func(t *testing.T) {
-			db := openLDATestDB(t)
+			db := lda.OpenLDATestDBForTest(t)
 			_, d := senderDeliverAndRead(t, db, "From: "+from+fmt.Sprintf(senderBEC, "bidi@x"), "bidi@x")
 			assert.Contains(t, senderKinds(d), "malformed_sender")
 			assert.Contains(t, senderKinds(d), "first_time_sender")
@@ -246,7 +247,7 @@ func TestFormatCharacterInSenderAddress(t *testing.T) {
 // Display names with specials must be stored quoted, or the stored header no
 // longer parses as what was sent and every sender check is skipped.
 func TestStoredAddressHeadersKeepTheirMailboxes(t *testing.T) {
-	db := openLDATestDB(t)
+	db := lda.OpenLDATestDBForTest(t)
 	_, err := db.Exec(`INSERT INTO messages(folder_id,from_addr,to_addr,date,created_at,updated_at)
 		VALUES(2,'me@mydomain.com','x@paypal.com, y@bank.com','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
 	require.NoError(t, err)
