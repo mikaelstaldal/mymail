@@ -203,8 +203,10 @@ self-navigation disclosure and shared-main-thread blocking remain explicit limit
 
 First-party renderers live in `renderers/`, one registration directory each, and reach the server only through
 a `-renderers` registry like third-party code: the host has no renderer-specific code path. The DMARC renderer
-(`renderers/dmarc/`, [specification](renderers/dmarc.md)) accepts a ZIP or plain XML report attachment (not GZIP)
-and implements bounded ZIP and UTF-8 XML parsing locally, using DecompressionStream for raw deflate. Its Node tests run
+(`renderers/dmarc/`, [specification](renderers/dmarc.md)) accepts a plain XML, single-member GZIP or ZIP report
+attachment and implements bounded ZIP and UTF-8 XML parsing locally, using DecompressionStream for raw deflate (ZIP)
+and for gzip (with its own header and trailer checks and an 8 MiB ceiling enforced on produced bytes). Its Node tests
+run
 from `build.sh` and `go test ./internal/renderers`;
 `main_renderers_test.go` loads `renderers/` as a registry, and `test-e2e.sh` installs it in the end-to-end registry.
 No renderer code executes during delivery, and no persistent execution queue or result cache exists. See

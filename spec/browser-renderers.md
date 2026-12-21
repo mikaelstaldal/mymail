@@ -1,7 +1,8 @@
 # Custom browser renderers
 
 Owner-installed JavaScript presents selected received messages in a custom view. For example, the
-[DMARC renderer](renderers/dmarc.md) reads an attached ZIP or plain XML report and displays a table. The host supplies a
+[DMARC renderer](renderers/dmarc.md) reads an attached plain XML, GZIP or ZIP report and displays a table. The host
+supplies a
 generic presentation mechanism and does not interpret reports itself; that is renderer code, whether first-party or
 third-party. Rendering never rewrites original messages or performs unattended automation.
 
@@ -17,6 +18,7 @@ Create a registry directory containing one real subdirectory per registration, f
   dmarc/
     manifest.json
     zip.js
+    gzip.js
     xml.js
     render.js
 ```
@@ -30,7 +32,7 @@ An illustrative manifest is a JSON object (its revision is not a release referen
   "revision": "2026-12-20.1",
   "protocol": 1,
   "permissions": { "raw": false },
-  "scripts": ["zip.js", "xml.js", "render.js"]
+  "scripts": ["zip.js", "gzip.js", "xml.js", "render.js"]
 }
 ```
 
@@ -234,7 +236,8 @@ configuration alone is not evidence that renderer tests have passed. No Firefox,
 range or cross-browser security guarantee is claimed here. Validate renderer and hostile-fixture tests on the intended
 browser before deployment. Required facilities include sandboxed iframes, CSP, MessageChannel, transferable
 ArrayBuffers, TextEncoder and MutationObserver; a renderer's own specification lists anything more it requires,
-such as [DMARC](renderers/dmarc.md#registration)'s `DecompressionStream('deflate-raw')`. Feature availability alone
+such as [DMARC](renderers/dmarc.md#registration)'s `DecompressionStream('deflate-raw')` and `('gzip')`. Feature
+availability alone
 does not establish tested browser support.
 
 ## First-party renderers

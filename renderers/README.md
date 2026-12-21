@@ -9,7 +9,7 @@ manifests, the frame and protocol version 1.
 
 | Directory | `id` | Presents | Specification |
 |---|---|---|---|
-| [`dmarc/`](dmarc/) | `dmarc` | DMARC aggregate report (ZIP or plain XML; not GZIP) as a table | [dmarc.md](../spec/renderers/dmarc.md) |
+| [`dmarc/`](dmarc/) | `dmarc` | DMARC aggregate report (plain XML, GZIP or ZIP) as a table | [dmarc.md](../spec/renderers/dmarc.md) |
 
 ## Installing
 

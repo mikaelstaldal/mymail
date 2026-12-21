@@ -281,7 +281,20 @@ var DmarcZip = (function () {
   }
 
   async function inflate(data, cap) {
-    var stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    // Bound decoder input chunks too: Chromium can inflate a whole input
+    // chunk before returning output, temporarily allocating past the cap.
+    var offset = 0;
+    var source = new ReadableStream({
+      pull: function (controller) {
+        if (offset >= data.length) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(data.slice(offset, offset + 1024));
+        offset += 1024;
+      }
+    }, { highWaterMark: 0 });
+    var stream = source.pipeThrough(new DecompressionStream('deflate-raw'));
     var reader = stream.getReader();
     var chunks = [];
     var total = 0;

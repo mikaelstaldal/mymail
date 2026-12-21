@@ -304,5 +304,137 @@
     "expect": "fail",
     "format": "xml",
     "why": "plain XML, one bad record among good ones: no partial report"
+  },
+  "gz-valid": {
+    "expect": "render",
+    "rows": 1,
+    "format": "gz",
+    "why": "GZIP member, no optional header fields"
+  },
+  "gz-headers": {
+    "expect": "render",
+    "rows": 2,
+    "format": "gz",
+    "why": "GZIP with FTEXT, FEXTRA, FNAME, FCOMMENT and a correct FHCRC"
+  },
+  "gz-boundary-expanded": {
+    "expect": "render",
+    "rows": 1,
+    "format": "gz",
+    "why": "GZIP, exactly 8 MiB expanded"
+  },
+  "gz-expanded": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "GZIP report expands beyond 8388608 bytes",
+    "why": "GZIP, 8 MiB + 1 expanded"
+  },
+  "gz-expanded-lying": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "GZIP report expands beyond 8388608 bytes",
+    "why": "ISIZE claims 200 bytes, inflates to 64 MiB: must stop as bytes are produced"
+  },
+  "gz-crc": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP",
+    "why": "GZIP trailer CRC-32 differs from data"
+  },
+  "gz-isize": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP",
+    "why": "GZIP trailer ISIZE one too large"
+  },
+  "gz-truncated-trailer": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP",
+    "why": "GZIP missing the last trailer byte"
+  },
+  "gz-truncated-data": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP",
+    "why": "GZIP cut off inside the deflate data"
+  },
+  "gz-truncated-header": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP: truncated header",
+    "why": "GZIP header cut at 6 bytes"
+  },
+  "gz-corrupt-deflate": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP",
+    "why": "invalid deflate block type"
+  },
+  "gz-method": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "compression method 7",
+    "why": "GZIP CM 7 (not deflate)"
+  },
+  "gz-reserved-flags": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "reserved header flags",
+    "why": "GZIP reserved FLG bit 5 set"
+  },
+  "gz-header-crc": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "header CRC mismatch",
+    "why": "GZIP FHCRC differs from the header"
+  },
+  "gz-boundary-concatenated": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP",
+    "why": "second member starts in the next decoder input slice"
+  },
+  "gz-boundary-trailing": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP",
+    "why": "copied trailer starts in the next decoder input slice"
+  },
+  "gz-trailing": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP",
+    "why": "bytes after the GZIP member"
+  },
+  "gz-concatenated": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Malformed GZIP",
+    "why": "two concatenated GZIP members (rejected by the browser contract)"
+  },
+  "gz-invalid-utf8": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "not valid UTF-8",
+    "why": "GZIP of bytes that are not UTF-8"
+  },
+  "gz-entities": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "DTD",
+    "why": "GZIP of XML with an external entity"
+  },
+  "gz-wrong-root": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "Not a DMARC",
+    "why": "GZIP, root is not feedback"
+  },
+  "gz-partial": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "invalid count",
+    "why": "GZIP, one bad record among good ones: no partial report"
   }
 }

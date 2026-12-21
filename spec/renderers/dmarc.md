@@ -1,7 +1,7 @@
 # DMARC report renderer
 
 A first-party [custom browser renderer](../browser-renderers.md) that presents a DMARC aggregate report attached to a
-received message, either as a ZIP archive or as a plain XML file, as a table. Its code is in
+received message, as a plain XML file, a GZIP-compressed XML file or a ZIP archive, as a table. Its code is in
 [`renderers/dmarc/`](../../renderers/dmarc/) and installs like any other
 registration; everything about registration, the frame, protocol version 1, limits and isolation is the generic
 contract in [browser-renderers.md](../browser-renderers.md). This document specifies only what the DMARC renderer does
@@ -18,11 +18,13 @@ Its [Appendix A](https://www.rfc-editor.org/rfc/rfc9990.html#appendix-A) defines
 [Section 7.2](https://www.rfc-editor.org/rfc/rfc7489.html#section-7.2) and
 [Appendix C](https://www.rfc-editor.org/rfc/rfc7489.html#appendix-C) describe the earlier aggregate-report format.
 
-This renderer implements the bounded ZIP/XML subset documented below, not full RFC or XML-schema validation.
-RFC 9990 specifies plain XML or GZIP attachments. This renderer accepts plain XML and ZIP attachments.
-**GZIP is not supported**, and GZIP data is never decompressed: a `report.xml.gz` with a GZIP (or any non-XML) MIME
-type is not a report candidate, so a message whose only report is GZIP-compressed fails with “no DMARC report
-attachment (ZIP or XML)”; one mislabelled with an XML filename or MIME type is parsed as XML and fails.
+[RFC 9990 Section 3.5.2](https://www.rfc-editor.org/rfc/rfc9990.html#section-3.5.2) specifies the email attachment:
+an XML file, either plain (`text/xml`, extension `xml`) or GZIP-compressed (`application/gzip`, extension `xml.gz`).
+This renderer accepts both, and **additionally accepts ZIP archives for compatibility with Google/Gmail**.
+
+The renderer implements the bounded subset documented below. It is **not** a full RFC 9990 implementation and does
+**not** validate against the XML schema: it parses a bounded XML subset, checks only the fields it displays, and
+ignores the rest.
 
 ## Registration
 
@@ -32,45 +34,87 @@ attachment (ZIP or XML)”; one mislabelled with an XML filename or MIME type is
 | `name` | `DMARC report` (the label of the custom view option) |
 | `protocol` | `1` |
 | `permissions.raw` | `false`: it reads attachments only |
-| `scripts` | `zip.js`, `xml.js`, `render.js`, in that order |
+| `scripts` | `zip.js`, `gzip.js`, `xml.js`, `render.js`, in that order |
 
 It uses no third-party code or `DOMParser`. Beyond the generic browser facilities, it requires
-`DecompressionStream('deflate-raw')` for inflation and `BigInt`.
+`DecompressionStream('deflate-raw')` for ZIP entries, `DecompressionStream('gzip')` for GZIP attachments, and
+`BigInt`.
 
 ## Attachment selection
 
-Each attachment is classified once, as a ZIP candidate, an XML candidate, or neither. MIME types are compared by
+Each attachment is classified once, as a ZIP, GZIP or XML candidate, or as none of them. MIME types are compared by
 their base type only: parameters after `;` are dropped, surrounding whitespace is trimmed and case is ignored.
+Filename suffixes are compared case-insensitively.
 
-- A **ZIP candidate** has a case-insensitive `.zip` filename suffix, MIME type `application/zip` or
-  `application/x-zip-compressed`, or a ZIP local-header signature at byte zero.
-- An **XML candidate** is any attachment that is not a ZIP candidate and has a case-insensitive `.xml` filename
-  suffix or MIME type `application/xml` or `text/xml`.
+| Kind | Signature at byte 0 | Filename suffix | MIME type |
+|---|---|---|---|
+| ZIP | local-header signature `50 4B 03 04` | `.zip` | `application/zip`, `application/x-zip-compressed` |
+| GZIP | magic `1F 8B` | `.gz` or `.gzip` (so also `.xml.gz`) | `application/gzip`, `application/x-gzip` |
+| XML | — | `.xml` | `application/xml`, `text/xml` |
 
-ZIP classification takes precedence when the hints conflict: an attachment named `report.xml` that carries a ZIP
-signature or a ZIP MIME type, or one named `.zip` with an XML MIME type, is a ZIP candidate and is parsed only as a
-ZIP. Otherwise a malformed ZIP labelled as XML would be read as XML, or fail with a misleading XML error, instead of
-failing as the malformed ZIP it is.
+When an attachment carries hints for more than one kind, the first matching rule wins:
 
-Count ZIP and XML candidates together, each attachment once, before parsing anything: exactly one is required.
-Other attachments are ignored. No candidate fails with “no DMARC report attachment (ZIP or XML)”; more than one —
-two ZIPs, two XML files, or one of each — fails with “more than one DMARC report attachment (ZIP or XML)”, even
-when only one of them would parse. A candidate with malformed data fails rather than being ignored.
+1. a ZIP signature makes it a ZIP candidate;
+2. otherwise a GZIP signature makes it a GZIP candidate;
+3. otherwise a ZIP filename or MIME type makes it a ZIP candidate;
+4. otherwise a GZIP filename or MIME type makes it a GZIP candidate;
+5. otherwise an XML filename or MIME type makes it an XML candidate.
+
+The two signatures cannot both match, so whenever the bytes name a container they decide, whatever the metadata says:
+a GZIP file named `report.zip` is decompressed as GZIP, and a ZIP archive named `report.xml.gz` is read as ZIP.
+Metadata decides only when there is no signature, and then ZIP before GZIP, as ZIP classification took precedence
+before GZIP was supported. Any compressed hint beats an XML hint, so an attachment with a ZIP or GZIP signature, name
+or type is **never** parsed as XML: `report.xml` carrying a ZIP or GZIP signature, or a ZIP or GZIP MIME type, and
+`report.xml.gz` with an XML MIME type are compressed candidates. Malformed compressed data therefore fails as the
+malformed ZIP or GZIP it is, instead of being read as XML or failing with a misleading XML error.
+
+Count ZIP, GZIP and XML candidates together, each attachment once, before parsing anything: exactly one is required.
+Other attachments are ignored. No candidate fails with “no DMARC report attachment (ZIP, GZIP or XML)”; more than
+one — of the same kind or of different kinds — fails with “more than one DMARC report attachment (ZIP, GZIP or XML)”,
+even when only one of them would parse. A candidate with malformed data fails rather than being ignored.
 
 ## Plain XML
 
 A plain XML candidate's actual attachment bytes (not its declared `size`) must be at most 8 MiB, the same ceiling as
-a ZIP's expanded bytes, checked before any decoding. Exactly 8 MiB is accepted. Its bytes then go to the same
+a ZIP's or GZIP's expanded bytes, checked before any decoding. Exactly 8 MiB is accepted. Its bytes then go to the same
 [XML](#xml) parser, [report validation](#report-validation) and [output](#output) as a report extracted from a ZIP;
 there is no separate code path. The attachment's MIME `charset` parameter is ignored: the bytes must be UTF-8 as
 below.
+
+## GZIP
+
+A GZIP candidate is a single [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952.html) member whose decompressed bytes
+are the XML report. They go to the same [XML](#xml) parser, [report validation](#report-validation) and
+[output](#output) as plain XML. Nothing is written anywhere; decompressed data stays in memory.
+
+- Decompress with the browser's `DecompressionStream('gzip')`, reading its output as a stream. At most 8 MiB of
+  actually produced bytes, the same ceiling as ZIP and plain XML; exactly 8 MiB is accepted. The limit is enforced as
+  bytes are produced, regardless of the ISIZE the trailer declares, and exceeding it, or any decompression failure,
+  cancels the stream. Compressed input is handed to the decoder 1 KiB at a time, on demand: a decoder may inflate a
+  whole input chunk before any output is read (Chromium does), so a single large chunk would let a bomb expand far
+  past the limit, and a bad trailer would then error the stream before the limit was checked.
+- Before decompressing, check the header: the magic, compression method 8 (deflate), no reserved flag bits set, and
+  every optional field present within the data. `FTEXT`, `FEXTRA`, `FNAME`, `FCOMMENT` and `FHCRC` are accepted and
+  their contents are ignored, except that a header CRC must match.
+- Reject corrupt or truncated deflate data, a truncated header or trailer, a CRC-32 or ISIZE mismatch, and any bytes
+  after the member. The browser's gzip decoder reports these; it does not say which one failed, so they share the
+  message “Malformed GZIP: invalid compressed data, trailer or trailing bytes”. After a successful decode the renderer
+  also cross-checks the final 8 bytes as the trailer (CRC-32 and size of what was actually produced), as an additional
+  CRC and size check. Rejection of trailing data still depends on the browser decoder;
+  the final-byte cross-check alone cannot detect a copied trailer appended after a valid member.
+- **Concatenated members are rejected.** RFC 1952 allows a file of several members, but RFC 9990 describes one
+  compressed XML file, and the browser contract treats a second member as trailing data: Node 24.24 and Chromium 145
+  both reject it with `TypeError` (measured 2026-12-21, including a second member after an empty first one). The Node
+  and end-to-end tests pin this. Other engines are untested; one that accepted several members would still fail the
+  trailer cross-check unless every member before the last is empty.
 
 ## ZIP
 
 Parse the ZIP container in JavaScript and never extract files to disk.
 
 - At most 16 entries, including directories, and at most 8 MiB of actually expanded bytes across all entries. Bound
-  decompression as bytes are produced, regardless of declared sizes.
+  decompression as bytes are produced, regardless of declared sizes. Feed compressed input in 1 KiB slices, as for
+  GZIP, to limit temporary expansion within a decoder step.
 - Accept only stored and deflate compression. Reject encryption, ZIP64, multipart archives, unsafe paths, malformed
   headers, size or CRC mismatches and unsupported methods.
 - Parse the central directory and cross-check local headers and expanded data. Accept data descriptors (flag bit 3)
@@ -80,8 +124,8 @@ Parse the ZIP container in JavaScript and never extract files to disk.
 
 ## XML
 
-Parse a bounded UTF-8 XML subset in JavaScript, whether the report came from a ZIP or a plain XML attachment. Report
-bytes are bounded to 8 MiB before UTF-8 decoding in either case.
+Parse a bounded UTF-8 XML subset in JavaScript, whether the report came from a ZIP, a GZIP or a plain XML attachment.
+Report bytes are bounded to 8 MiB before UTF-8 decoding in every case.
 
 - Allow the XML declaration, elements, quoted attributes, comments, CDATA and predefined or numeric character
   references.
@@ -116,10 +160,13 @@ and no partial report is displayed.
 
 ## Verification
 
-`renderers/dmarc/test/dmarc.test.mjs` exercises decompression, the ZIP and XML limits, attachment classification
-(including ZIP precedence and combined ZIP/XML counting), the plain-XML byte ceiling at exactly 8 MiB and one byte
-over, report validation and rendering without partial results. It runs in `build.sh` and as
+`renderers/dmarc/test/dmarc.test.mjs` exercises decompression, the ZIP, GZIP and XML limits, attachment
+classification (including signature and ZIP precedence and combined ZIP/GZIP/XML counting), the GZIP header,
+trailer, truncation, trailing-data and concatenated-member cases, cancellation on overflow, the shared 8 MiB ceiling
+at exactly 8 MiB and one byte over for plain XML and GZIP, report validation and rendering without partial results. It
+runs in `build.sh` and as
 `TestFirstPartyRenderers/dmarc` in `go test ./internal/renderers`.
 The end-to-end suite installs this directory in the temporary registry `test-e2e.sh` builds, and feeds it the hostile
-and boundary archives and plain XML reports generated by `e2e/fixtures/renderers/generate-dmarc-inputs.mjs`; the
-8 MiB plain-XML boundary is built by the spec at run time.
+and boundary archives, GZIP members and plain XML reports generated by
+`e2e/fixtures/renderers/generate-dmarc-inputs.mjs`, in Chromium; the 8 MiB plain-XML boundary is built by the spec at
+run time.

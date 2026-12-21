@@ -1,16 +1,17 @@
-// Generates e2e/fixtures/renderers/dmarc-inputs/*.zip and *.xml, the hostile
-// and boundary attachments browser-renderers.spec.ts feeds to the DMARC
-// renderer: ZIP archives, and plain XML reports (cases with `xml` instead of
-// `zip`). The 8 MiB plain-XML boundary is built by the spec at run time rather
+// Generates e2e/fixtures/renderers/dmarc-inputs/*.zip, *.gz and *.xml, the
+// hostile and boundary attachments browser-renderers.spec.ts feeds to the DMARC
+// renderer: ZIP archives, GZIP members (cases with `gz`) and plain XML reports
+// (cases with `xml`). The 8 MiB plain-XML boundary is built by the spec at run time rather
 // than committed here, and the record limit is left to the Node tests (as a
 // plain file it would be 1.8 MB of fixture).
 //
 //   node e2e/fixtures/renderers/generate-dmarc-inputs.mjs
 //
-// The ZIP writer is hand-rolled on purpose: most cases are archives no
+// The ZIP and GZIP writers are hand-rolled on purpose: most cases are archives no
 // well-behaved library will produce (lying sizes, wrong CRCs, overlapping
-// entries, encryption and ZIP64 markers). Output is deterministic (fixed
-// timestamp), so regenerating without changes leaves git clean.
+// entries, encryption and ZIP64 markers, wrong GZIP trailers and flags).
+// Output is deterministic (fixed timestamp, MTIME 0), so regenerating without
+// changes leaves git clean.
 //
 // The spec derives its test list and expectations from dmarc-inputs/cases.json,
 // written here from the same table, so a fixture without an expectation cannot
@@ -134,13 +135,47 @@ function zip64Extra(usize, csize) {
   return b;
 }
 
+/**
+ * One RFC 1952 member. `name`, `comment`, `extra` and `hcrc` add the optional
+ * header fields; the other options corrupt one field each.
+ */
+function gzip(data, o = {}) {
+  const raw = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8');
+  let flags = o.flags ?? 0;
+  const optional = [];
+  if (o.extra) {
+    flags |= 0x04;
+    const len = Buffer.alloc(2);
+    len.writeUInt16LE(o.extra.length);
+    optional.push(len, o.extra);
+  }
+  if (o.name !== undefined) { flags |= 0x08; optional.push(Buffer.from(o.name + '\0', 'latin1')); }
+  if (o.comment !== undefined) { flags |= 0x10; optional.push(Buffer.from(o.comment + '\0', 'latin1')); }
+  if (o.hcrc) flags |= 0x02;
+  const head = Buffer.concat([Buffer.from([0x1f, 0x8b, o.method ?? 8, flags, 0, 0, 0, 0, 0, 3]), ...optional]);
+  const parts = [head];
+  if (o.hcrc) {
+    const h = Buffer.alloc(2);
+    h.writeUInt16LE((crc32(head) ^ (o.badHcrc ? 0x5a5a : 0)) & 0xffff);
+    parts.push(h);
+  }
+  const trailer = Buffer.alloc(8);
+  trailer.writeUInt32LE((o.crc ?? crc32(raw)) >>> 0, 0);
+  trailer.writeUInt32LE((o.isize ?? raw.length) >>> 0, 4);
+  parts.push(o.body ?? deflateRawSync(raw), trailer, o.trailing ?? Buffer.alloc(0));
+  const out = Buffer.concat(parts);
+  return o.truncate ? out.subarray(0, o.truncate) : out;
+}
+
 const xml = (data, extra = {}) => ({ name: 'report.xml', data, ...extra });
 const dirs = n => Array.from({ length: n }, (_, i) => ({ name: `d${i}/`, data: '', method: 0 }));
 
 // expect: 'render' with the number of report rows, or 'fail'.
 // Attachment-level cases (several attachments, sniffing) are in the spec;
 // every file here is offered as a single attachment: report.zip
-// (application/zip), or report.xml (application/xml) for `xml` cases.
+// (application/zip), report.xml.gz (application/gzip) for `gz` cases, or
+// report.xml (application/xml) for `xml` cases. `error`, when present, is text
+// the failure reason must contain, so a case cannot pass by failing elsewhere.
 export const CASES = {
   // ---- accepted ------------------------------------------------------------
   'valid': { expect: 'render', rows: 1, why: 'deflate, one record', zip: () => zip([xml(VALID)]) },
@@ -291,18 +326,95 @@ export const CASES = {
     expect: 'fail', why: 'plain XML, one bad record among good ones: no partial report',
     xml: () => report(row(), row('192.0.2.2', 'many')),
   },
+
+  // ---- GZIP attachments (RFC 9990 §3.5.2), same parser ----------------------
+  'gz-valid': { expect: 'render', rows: 1, why: 'GZIP member, no optional header fields', gz: () => gzip(VALID) },
+  'gz-headers': {
+    expect: 'render', rows: 2, why: 'GZIP with FTEXT, FEXTRA, FNAME, FCOMMENT and a correct FHCRC',
+    gz: () => gzip(report(row(), row('2001:db8::2', '5')), {
+      flags: 0x01, extra: Buffer.from('AB\x02\x00xy', 'latin1'), name: 'report.xml', comment: 'aggregate report', hcrc: true,
+    }),
+  },
+  'gz-boundary-expanded': { expect: 'render', rows: 1, why: 'GZIP, exactly 8 MiB expanded', gz: () => gzip(padded(EXPANDED_LIMIT)) },
+  'gz-expanded': {
+    expect: 'fail', error: 'GZIP report expands beyond 8388608 bytes', why: 'GZIP, 8 MiB + 1 expanded',
+    gz: () => gzip(padded(EXPANDED_LIMIT + 1)),
+  },
+  'gz-expanded-lying': {
+    expect: 'fail', error: 'GZIP report expands beyond 8388608 bytes',
+    why: 'ISIZE claims 200 bytes, inflates to 64 MiB: must stop as bytes are produced',
+    gz: () => gzip(Buffer.from('<feedback>' + ' '.repeat(64 * MIB) + '</feedback>'), { isize: 200, crc: 0 }),
+  },
+  'gz-crc': { expect: 'fail', error: 'Malformed GZIP', why: 'GZIP trailer CRC-32 differs from data', gz: () => gzip(VALID, { crc: 0x12345678 }) },
+  'gz-isize': { expect: 'fail', error: 'Malformed GZIP', why: 'GZIP trailer ISIZE one too large', gz: () => gzip(VALID, { isize: VALID.length + 1 }) },
+  'gz-truncated-trailer': {
+    expect: 'fail', error: 'Malformed GZIP', why: 'GZIP missing the last trailer byte', gz: () => gzip(VALID, { truncate: -1 }),
+  },
+  'gz-truncated-data': {
+    expect: 'fail', error: 'Malformed GZIP', why: 'GZIP cut off inside the deflate data', gz: () => gzip(records(50), { truncate: 40 }),
+  },
+  'gz-truncated-header': { expect: 'fail', error: 'Malformed GZIP: truncated header', why: 'GZIP header cut at 6 bytes', gz: () => gzip(VALID, { truncate: 6 }) },
+  'gz-corrupt-deflate': {
+    expect: 'fail', error: 'Malformed GZIP', why: 'invalid deflate block type', gz: () => gzip(VALID, { body: Buffer.from([0xff, 0xff, 0xff]) }),
+  },
+  'gz-method': { expect: 'fail', error: 'compression method 7', why: 'GZIP CM 7 (not deflate)', gz: () => gzip(VALID, { method: 7 }) },
+  'gz-reserved-flags': { expect: 'fail', error: 'reserved header flags', why: 'GZIP reserved FLG bit 5 set', gz: () => gzip(VALID, { flags: 0x20 }) },
+  'gz-header-crc': {
+    expect: 'fail', error: 'header CRC mismatch', why: 'GZIP FHCRC differs from the header',
+    gz: () => gzip(VALID, { name: 'report.xml', hcrc: true, badHcrc: true }),
+  },
+  'gz-boundary-concatenated': {
+    expect: 'fail', error: 'Malformed GZIP', why: 'second member starts in the next decoder input slice',
+    gz: () => {
+      const base = gzip(VALID);
+      const first = gzip(VALID, { name: 'x'.repeat(1024 - base.length - 1) });
+      if (first.length !== 1024) throw new Error('GZIP boundary fixture must be exactly one input slice');
+      return Buffer.concat([first, gzip(VALID)]);
+    },
+  },
+  'gz-boundary-trailing': {
+    expect: 'fail', error: 'Malformed GZIP', why: 'copied trailer starts in the next decoder input slice',
+    gz: () => {
+      const base = gzip(VALID);
+      const first = gzip(VALID, { name: 'x'.repeat(1024 - base.length - 1) });
+      if (first.length !== 1024) throw new Error('GZIP boundary fixture must be exactly one input slice');
+      return Buffer.concat([first, first.subarray(first.length - 8)]);
+    },
+  },
+  'gz-trailing': {
+    expect: 'fail', error: 'Malformed GZIP', why: 'bytes after the GZIP member', gz: () => gzip(VALID, { trailing: Buffer.from('junk') }),
+  },
+  'gz-concatenated': {
+    expect: 'fail', error: 'Malformed GZIP', why: 'two concatenated GZIP members (rejected by the browser contract)',
+    gz: () => gzip(report(row()), { trailing: gzip(report(row('192.0.2.2'))) }),
+  },
+  'gz-invalid-utf8': {
+    expect: 'fail', error: 'not valid UTF-8', why: 'GZIP of bytes that are not UTF-8',
+    gz: () => gzip(Buffer.concat([Buffer.from('<feedback><x>'), Buffer.from([0xc3, 0x28]), Buffer.from(`</x>${row()}</feedback>`)])),
+  },
+  'gz-entities': {
+    expect: 'fail', error: 'DTD', why: 'GZIP of XML with an external entity',
+    gz: () => gzip('<!DOCTYPE feedback [<!ENTITY x SYSTEM "https://renderer.invalid/entity">]>' + VALID),
+  },
+  'gz-wrong-root': { expect: 'fail', error: 'Not a DMARC', why: 'GZIP, root is not feedback', gz: () => gzip(`<report>${row()}</report>`) },
+  'gz-partial': {
+    expect: 'fail', error: 'invalid count', why: 'GZIP, one bad record among good ones: no partial report',
+    gz: () => gzip(report(row(), row('192.0.2.2', 'many'))),
+  },
 };
 
 export const DIR = join(dirname(fileURLToPath(import.meta.url)), 'dmarc-inputs');
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   mkdirSync(DIR, { recursive: true });
-  for (const f of readdirSync(DIR)) if (f.endsWith('.zip') || f.endsWith('.xml')) rmSync(join(DIR, f));
+  for (const f of readdirSync(DIR)) if (/\.(zip|gz|xml)$/.test(f)) rmSync(join(DIR, f));
   const table = {};
   for (const [name, c] of Object.entries(CASES)) {
-    const format = c.xml ? 'xml' : 'zip';
-    writeFileSync(join(DIR, `${name}.${format}`), c.xml ? c.xml() : c.zip());
-    table[name] = { expect: c.expect, ...(c.rows ? { rows: c.rows } : {}), format, why: c.why };
+    const format = c.xml ? 'xml' : c.gz ? 'gz' : 'zip';
+    writeFileSync(join(DIR, `${name}.${format}`), c[format]());
+    table[name] = {
+      expect: c.expect, ...(c.rows ? { rows: c.rows } : {}), format, ...(c.error ? { error: c.error } : {}), why: c.why,
+    };
   }
   writeFileSync(join(DIR, 'cases.json'), JSON.stringify(table, null, 2) + '\n');
   console.log(`wrote ${Object.keys(CASES).length} fixtures to ${DIR}`);

@@ -1,12 +1,13 @@
 // DMARC aggregate report renderer — its entry point.
 //
-// A classic script, run after zip.js and xml.js in the same global scope. It
+// A classic script, run after zip.js, gzip.js and xml.js in the same global
+// scope. It
 // defines window.renderMessage (renderer protocol version 1) and a helper
 // global, DmarcReport, and starts no work at load.
 //
 // It finds exactly one report attachment — a ZIP holding exactly one XML file,
-// or a plain XML file (GZIP is not supported) — parses it as a DMARC aggregate
-// report and shows one table row per record.
+// a single-member GZIP file, or a plain XML file — parses it as a DMARC
+// aggregate report and shows one table row per record.
 // Every value from the message is inserted as text, never as HTML. Any
 // failure — a limit, malformed data, a missing or invalid field — throws, so
 // the host falls back to the original view; nothing partial is shown.
@@ -16,9 +17,9 @@ var DmarcReport = (function () {
   var MAX_RECORDS = 10000;
   var MAX_DEPTH = 32;
   var MAX_COUNT = 9007199254740991n;
-  // The report's XML bytes, whether expanded from a ZIP (where DmarcZip
-  // enforces it as bytes are inflated) or attached as plain XML (checked
-  // here, on the actual bytes, before any decoding).
+  // The report's XML bytes, whether expanded from a ZIP or GZIP (where
+  // DmarcZip and DmarcGzip enforce it as bytes are inflated) or attached as
+  // plain XML (checked here, on the actual bytes, before any decoding).
   var MAX_REPORT_BYTES = DmarcZip.MAX_EXPANDED;
 
   var REQUIRED = {
@@ -41,11 +42,16 @@ var DmarcReport = (function () {
     return String(contentType || '').split(';')[0].trim().toLowerCase();
   }
 
-  function isZipCandidate(attachment) {
+  function hasZipHint(attachment) {
     var type = baseType(attachment.content_type);
     return /\.zip$/i.test(attachment.filename) ||
-      type === 'application/zip' || type === 'application/x-zip-compressed' ||
-      DmarcZip.hasLocalSignature(new Uint8Array(attachment.data));
+      type === 'application/zip' || type === 'application/x-zip-compressed';
+  }
+
+  function hasGzipHint(attachment) {
+    var type = baseType(attachment.content_type);
+    return /\.(?:gz|gzip)$/i.test(attachment.filename) ||
+      type === 'application/gzip' || type === 'application/x-gzip';
   }
 
   function isXmlCandidate(attachment) {
@@ -53,31 +59,68 @@ var DmarcReport = (function () {
     return /\.xml$/i.test(attachment.filename) || type === 'application/xml' || type === 'text/xml';
   }
 
-  // reportKind classifies an attachment as 'zip', 'xml' or null (not a
-  // report). ZIP takes precedence: an attachment with both ZIP and XML hints
-  // (say report.xml with a ZIP signature, or application/zip named .xml) is a
-  // ZIP candidate, so malformed ZIP data fails instead of being read as XML.
+  // reportKind classifies an attachment as 'zip', 'gzip', 'xml' or null (not
+  // a report), in this fixed order:
+  //
+  //   1. a ZIP local-header signature at byte 0      -> 'zip'
+  //   2. the GZIP magic 1f 8b at byte 0              -> 'gzip'
+  //   3. a ZIP filename suffix or MIME type          -> 'zip'
+  //   4. a GZIP filename suffix or MIME type         -> 'gzip'
+  //   5. an XML filename suffix or MIME type         -> 'xml'
+  //
+  // The two signatures cannot both match, so the bytes decide whenever they
+  // name a container. Metadata decides only otherwise, and a compressed hint
+  // always beats an XML hint: an attachment with any ZIP or GZIP hint is never
+  // read as XML, so malformed compressed data fails as what it claims to be.
   function reportKind(attachment) {
-    if (isZipCandidate(attachment)) {
+    var bytes = new Uint8Array(attachment.data);
+    if (DmarcZip.hasLocalSignature(bytes)) {
       return 'zip';
+    }
+    if (DmarcGzip.hasSignature(bytes)) {
+      return 'gzip';
+    }
+    if (hasZipHint(attachment)) {
+      return 'zip';
+    }
+    if (hasGzipHint(attachment)) {
+      return 'gzip';
     }
     return isXmlCandidate(attachment) ? 'xml' : null;
   }
 
-  // findReportXml returns the bytes of the single XML report: either the one
-  // XML file in the single ZIP attachment, or the single plain XML
-  // attachment. Candidates of both kinds are counted together, once each,
-  // before anything is parsed.
+  function isZipCandidate(attachment) {
+    return reportKind(attachment) === 'zip';
+  }
+
+  function isGzipCandidate(attachment) {
+    return reportKind(attachment) === 'gzip';
+  }
+
+  // findReportXml returns the bytes of the single XML report: the one XML
+  // file in the single ZIP attachment, the decompressed single GZIP
+  // attachment, or the single plain XML attachment. Candidates of all kinds
+  // are classified once and counted together before anything is parsed.
   async function findReportXml(attachments) {
-    var candidates = attachments.filter(function (a) { return reportKind(a) !== null; });
+    var candidates = [];
+    attachments.forEach(function (a) {
+      var kind = reportKind(a);
+      if (kind !== null) {
+        candidates.push({ attachment: a, kind: kind });
+      }
+    });
     if (candidates.length === 0) {
-      throw ReportError('The message has no DMARC report attachment (ZIP or XML)');
+      throw ReportError('The message has no DMARC report attachment (ZIP, GZIP or XML)');
     }
     if (candidates.length > 1) {
-      throw ReportError('The message has more than one DMARC report attachment (ZIP or XML): ' + candidates.length);
+      throw ReportError('The message has more than one DMARC report attachment (ZIP, GZIP or XML): ' + candidates.length);
     }
-    var candidate = candidates[0];
-    if (reportKind(candidate) === 'xml') {
+    var candidate = candidates[0].attachment;
+    var kind = candidates[0].kind;
+    if (kind === 'gzip') {
+      return DmarcGzip.read(candidate.data);
+    }
+    if (kind === 'xml') {
       var bytes = new Uint8Array(candidate.data);
       if (bytes.byteLength > MAX_REPORT_BYTES) {
         throw ReportError('The XML report attachment is larger than ' + MAX_REPORT_BYTES + ' bytes');
@@ -306,6 +349,7 @@ var DmarcReport = (function () {
     MAX_DEPTH: MAX_DEPTH,
     MAX_REPORT_BYTES: MAX_REPORT_BYTES,
     isZipCandidate: isZipCandidate,
+    isGzipCandidate: isGzipCandidate,
     isXmlCandidate: isXmlCandidate,
     reportKind: reportKind,
     findReportXml: findReportXml,

@@ -1,6 +1,7 @@
-// Tests for the first-party DMARC renderer: the ZIP reader's limits and
-// validation, the XML subset, the report fields, and the rendered table.
-// Run with `node --test` (TestDMARCRenderer in internal/renderers runs it as
+// Tests for the first-party DMARC renderer: the ZIP and GZIP readers' limits
+// and validation, attachment classification, the XML subset, the report
+// fields, and the rendered table.
+// Run with `node --test` (TestFirstPartyRenderers in internal/renderers runs it as
 // part of `go test ./...`).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,17 +21,18 @@ class FakeNode {
 }
 
 // load runs the manifest's scripts in order in one scope, as the frame does.
-function load() {
+// `DecompressionStream` may be replaced to observe how the scripts use it.
+function load({ DecompressionStream: DS = globalThis.DecompressionStream } = {}) {
   const window = {};
   const document = { createElement: (t) => new FakeNode(t), head: new FakeNode('head') };
   const code = manifest.scripts.map((s) => fs.readFileSync(new URL(s, dir), 'utf8')).join('\n;\n');
   // Test harness only: evaluates the renderer's own, checked-in scripts.
-  const api = new Function('window', 'document',
-    code + '\nreturn { DmarcZip, DmarcXml, DmarcReport };')(window, document);
+  const api = new Function('window', 'document', 'DecompressionStream',
+    code + '\nreturn { DmarcZip, DmarcGzip, DmarcXml, DmarcReport };')(window, document, DS);
   return { ...api, window, document };
 }
 
-const { DmarcZip, DmarcReport, window, document } = load();
+const { DmarcZip, DmarcGzip, DmarcReport, window, document } = load();
 
 // ---- ZIP builder ---------------------------------------------------------
 
@@ -272,8 +274,8 @@ test('ZIP candidates: by name, by type, or by signature', () => {
 
 test('attachment-level failures', async () => {
   const one = zip([{ name: 'a.xml', data: report() }]);
-  await rejects(DmarcReport.findReportXml([]), /no DMARC report attachment \(ZIP or XML\)/);
-  await rejects(DmarcReport.findReportXml([zipAttachment(one), zipAttachment(one, { id: 2 })]), /more than one DMARC report attachment \(ZIP or XML\): 2/);
+  await rejects(DmarcReport.findReportXml([]), /no DMARC report attachment \(ZIP, GZIP or XML\)/);
+  await rejects(DmarcReport.findReportXml([zipAttachment(one), zipAttachment(one, { id: 2 })]), /more than one DMARC report attachment \(ZIP, GZIP or XML\): 2/);
   // A candidate with malformed data fails rather than being ignored.
   await rejects(DmarcReport.findReportXml([zipAttachment(enc('not a zip').buffer)]), /Malformed ZIP/);
   await rejects(DmarcReport.findReportXml([zipAttachment(zip([{ name: 'a.xml', data: 'x' }, { name: 'b.xml', data: 'y' }]))]), /exactly one report file, not 2/);
@@ -314,8 +316,8 @@ test('XML candidates: by .xml name or XML content type, parameters and case norm
   ]) {
     assert.equal(DmarcReport.reportKind({ ...plain, ...extra }), null, JSON.stringify(extra));
   }
-  // GZIP is not a report format this renderer accepts.
-  assert.equal(DmarcReport.reportKind({ ...plain, filename: 'report.xml.gz', content_type: 'application/gzip' }), null);
+  // A GZIP hint is a GZIP candidate, never an XML one, even when the name also says .xml.
+  assert.equal(DmarcReport.reportKind({ ...plain, filename: 'report.xml.gz', content_type: 'application/gzip' }), 'gzip');
 });
 
 test('ZIP classification takes precedence over XML hints', () => {
@@ -348,7 +350,7 @@ test('a malformed ZIP with XML hints fails as a ZIP, not as XML', async () => {
 test('ZIP and XML candidates are counted together, once each', async () => {
   const archive = zipAttachment(zip([{ name: 'a.xml', data: report() }]));
   const xml = xmlAttachment(report());
-  await rejects(DmarcReport.findReportXml([archive, xml]), /more than one DMARC report attachment \(ZIP or XML\): 2/);
+  await rejects(DmarcReport.findReportXml([archive, xml]), /more than one DMARC report attachment \(ZIP, GZIP or XML\): 2/);
   await rejects(DmarcReport.findReportXml([xml, xmlAttachment(report(), { id: 4, filename: 'b.XML' })]), /: 2$/);
   // An attachment with both ZIP and XML hints counts once, not twice.
   await DmarcReport.findReportXml([xmlAttachment(archive.data)]);
@@ -554,4 +556,268 @@ test('renderMessage fails, showing nothing, on an invalid report', async () => {
     attachments: [zipAttachment(zip([{ name: 'r.xml', data: report([record(), record({ count: 'x' })]) }]))],
   }, root, { log() {} }), /count/);
   assert.equal(root.children.length, 0);
+});
+
+// ---- GZIP ----------------------------------------------------------------
+
+// gz builds one RFC 1952 member by hand, so any field can be optional or wrong.
+function gz(data, o = {}) {
+  const raw = Buffer.from(data);
+  let flags = o.flags ?? 0;
+  const opt = [];
+  if (o.extra) { flags |= 0x04; const x = Buffer.alloc(2); x.writeUInt16LE(o.extra.length); opt.push(x, o.extra); }
+  if (o.name !== undefined) { flags |= 0x08; opt.push(Buffer.from(o.name + '\0', 'latin1')); }
+  if (o.comment !== undefined) { flags |= 0x10; opt.push(Buffer.from(o.comment + '\0', 'latin1')); }
+  if (o.hcrc) flags |= 0x02;
+  const head = Buffer.concat([Buffer.from([0x1f, 0x8b, o.method ?? 8, flags, 0, 0, 0, 0, 0, 3]), ...opt]);
+  const parts = [head];
+  if (o.hcrc) {
+    const h = Buffer.alloc(2);
+    h.writeUInt16LE((zlib.crc32(head) ^ (o.badHcrc ? 1 : 0)) & 0xffff);
+    parts.push(h);
+  }
+  const trailer = Buffer.alloc(8);
+  trailer.writeUInt32LE((o.crc ?? zlib.crc32(raw)) >>> 0, 0);
+  trailer.writeUInt32LE((o.isize ?? raw.length) >>> 0, 4);
+  parts.push(o.deflated ?? zlib.deflateRawSync(raw), trailer, o.trailing ?? Buffer.alloc(0));
+  return new Uint8Array(Buffer.concat(parts)).buffer;
+}
+
+const gzAttachment = (buffer, extra = {}) => ({
+  id: 5, filename: 'report.xml.gz', content_type: 'application/gzip', size: buffer.byteLength, data: buffer, ...extra,
+});
+
+test('reads a GZIP member, with and without optional header fields', async () => {
+  const text = 'gzip data '.repeat(50);
+  const decode = async (b) => new TextDecoder().decode(await DmarcGzip.read(b));
+  assert.equal(await decode(gz(text)), text);
+  assert.equal(await decode(new Uint8Array(zlib.gzipSync(text)).buffer), text);
+  assert.equal(await decode(gz(text, {
+    flags: 0x01, extra: Buffer.from('AB\x02\x00xy', 'latin1'), name: 'report.xml', comment: 'from a reporter', hcrc: true,
+  })), text);
+  assert.equal(await decode(gz('')), '');
+});
+
+const malformedGzip = [
+  ['truncated header', () => gz('x').slice(0, 5), /truncated header/],
+  ['no data after the header', () => gz('x').slice(0, 10), /truncated data/],
+  ['unterminated name', () => new Uint8Array([0x1f, 0x8b, 8, 0x08, 0, 0, 0, 0, 0, 3, 0x61, 0x62]).buffer, /truncated header/],
+  ['extra field past the end', () => new Uint8Array([0x1f, 0x8b, 8, 0x04, 0, 0, 0, 0, 0, 3, 0xff, 0x00, 1]).buffer, /truncated header/],
+  ['compression method 7', () => gz('x', { method: 7 }), /compression method 7/],
+  ['reserved flag', () => gz('x', { flags: 0x20 }), /reserved header flags/],
+  ['header CRC mismatch', () => gz('x', { name: 'r.xml', hcrc: true, badHcrc: true }), /header CRC/],
+  ['CRC mismatch', () => gz('hello', { crc: 1 }), /Malformed GZIP/],
+  ['ISIZE mismatch', () => gz('hello', { isize: 6 }), /Malformed GZIP/],
+  ['truncated trailer', () => gz('hello').slice(0, -1), /Malformed GZIP/],
+  ['truncated deflate data', () => { const b = gz('hello '.repeat(200)); return b.slice(0, 20); }, /Malformed GZIP/],
+  ['corrupt deflate data', () => gz('x', { deflated: Buffer.from([0xff, 0xff, 0xff]) }), /Malformed GZIP/],
+  ['trailing bytes', () => gz('hello', { trailing: Buffer.from('junk') }), /Malformed GZIP/],
+  ['trailing zero bytes', () => gz('hello', { trailing: Buffer.alloc(8) }), /Malformed GZIP/],
+  ['concatenated members', () => gz('hello', { trailing: Buffer.from(gz(' world')) }), /Malformed GZIP/],
+  ['an empty member before the report', () => gz('', { trailing: Buffer.from(gz('hello')) }), /Malformed GZIP/],
+];
+for (const [name, build, pattern] of malformedGzip) {
+  test(`rejects GZIP: ${name}`, async () => {
+    await rejects(DmarcGzip.read(build()), pattern);
+  });
+}
+
+test('GZIP expansion is bounded at exactly 8 MiB, shared with ZIP and plain XML', async () => {
+  const limit = 8 * 1024 * 1024;
+  assert.equal(DmarcGzip.MAX_EXPANDED, limit);
+  assert.equal(DmarcGzip.MAX_EXPANDED, DmarcReport.MAX_REPORT_BYTES);
+  const exact = padTo(limit);
+  const bytes = await DmarcReport.findReportXml([gzAttachment(gz(exact))]);
+  assert.equal(bytes.byteLength, limit);
+  assert.equal((await DmarcReport.parseReport(bytes)).length, 1);
+  await rejects(DmarcReport.findReportXml([gzAttachment(gz(padTo(limit + 1)))]), /GZIP report expands beyond 8388608 bytes/);
+  // ISIZE is never trusted: a member claiming 200 bytes is stopped as it is produced.
+  await rejects(DmarcGzip.read(gz(Buffer.alloc(16 * limit, 0x20), { isize: 200, crc: 0 })), /expands beyond/);
+  // Nor does a huge claim matter for small output (the browser rejects the mismatch).
+  await rejects(DmarcGzip.read(gz('hello', { isize: 0xffffffff })), /Malformed GZIP/);
+});
+
+test('GZIP input is fed in small slices, and decompression is cancelled when the limit is exceeded', async () => {
+  let produced = 0;
+  let largestInput = 0;
+  let cancelled = false;
+  class SpyStream {
+    constructor(format) {
+      assert.equal(format, 'gzip');
+      const real = new DecompressionStream(format);
+      const reader = real.readable.getReader();
+      // Record each compressed chunk the renderer hands the decoder.
+      const tap = new TransformStream({
+        transform(chunk, controller) { largestInput = Math.max(largestInput, chunk.length); controller.enqueue(chunk); },
+      });
+      tap.readable.pipeTo(real.writable).catch(() => {});
+      this.writable = tap.writable;
+      this.readable = new ReadableStream({
+        async pull(controller) {
+          const r = await reader.read();
+          if (r.done) { controller.close(); return; }
+          produced += r.value.length;
+          controller.enqueue(r.value);
+        },
+        cancel(reason) { cancelled = true; return reader.cancel(reason); },
+      }, { highWaterMark: 0 });
+    }
+  }
+  const spied = load({ DecompressionStream: SpyStream });
+  const bomb = gz(Buffer.alloc(64 * 1024 * 1024, 0x20), { isize: 200, crc: 0 });
+  await rejects(spied.DmarcGzip.read(bomb), /expands beyond/);
+  assert.ok(cancelled, 'the stream is cancelled');
+  // A single large input chunk would let a decoder inflate all of it in one step (Chromium does).
+  assert.ok(largestInput > 0 && largestInput <= 1024, `largest input chunk ${largestInput} bytes`);
+  assert.ok(produced < 9 * 1024 * 1024, `stopped after ${produced} bytes, not 64 MiB`);
+});
+
+test('ZIP input is fed in small slices, and decompression is cancelled when the limit is exceeded', async () => {
+  let produced = 0;
+  let largestInput = 0;
+  let cancelled = false;
+  class SpyStream {
+    constructor(format) {
+      assert.equal(format, 'deflate-raw');
+      const real = new DecompressionStream(format);
+      const reader = real.readable.getReader();
+      // Record each compressed chunk the renderer hands the decoder.
+      const tap = new TransformStream({
+        transform(chunk, controller) { largestInput = Math.max(largestInput, chunk.length); controller.enqueue(chunk); },
+      });
+      tap.readable.pipeTo(real.writable).catch(() => {});
+      this.writable = tap.writable;
+      this.readable = new ReadableStream({
+        async pull(controller) {
+          const r = await reader.read();
+          if (r.done) { controller.close(); return; }
+          produced += r.value.length;
+          controller.enqueue(r.value);
+        },
+        cancel(reason) { cancelled = true; return reader.cancel(reason); },
+      }, { highWaterMark: 0 });
+    }
+  }
+  const spied = load({ DecompressionStream: SpyStream });
+  const bomb = zip([{ name: 'report.xml', data: Buffer.alloc(64 * 1024 * 1024, 0x20), usize: 200 }]);
+  await rejects(spied.DmarcZip.read(bomb), /expands beyond/);
+  assert.ok(cancelled, 'the stream is cancelled');
+  // A single large input chunk would let a decoder inflate all of it in one step (Chromium does).
+  assert.ok(largestInput > 0 && largestInput <= 1024, `largest input chunk ${largestInput} bytes`);
+  assert.ok(produced < 9 * 1024 * 1024, `stopped after ${produced} bytes, not 64 MiB`);
+});
+
+test('GZIP candidates: by .gz/.gzip name, by type, or by signature', () => {
+  const plain = { filename: 'x.bin', content_type: 'application/octet-stream', data: enc('hello').buffer };
+  assert.equal(DmarcReport.reportKind(plain), null);
+  for (const extra of [
+    { filename: 'report.gz' }, { filename: 'REPORT.XML.GZ' }, { filename: 'example.com!example.org!1!2.xml.gzip' },
+    { filename: 'r.GZip' }, { content_type: 'application/gzip' }, { content_type: 'Application/X-GZIP; name="r.gz"' },
+    { data: gz('x') }, { data: new Uint8Array([0x1f, 0x8b]).buffer },
+  ]) {
+    assert.equal(DmarcReport.reportKind({ ...plain, ...extra }), 'gzip', JSON.stringify(extra));
+    assert.equal(DmarcReport.isGzipCandidate({ ...plain, ...extra }), true);
+  }
+  for (const extra of [
+    { filename: 'report.gz.txt' }, { filename: 'reportgz' }, { filename: 'report.tgz' },
+    { content_type: 'application/x-gzip-compressed' }, { content_type: 'application/x-gunzip' },
+    { data: new Uint8Array([0x1f]).buffer }, { data: new Uint8Array([0x8b, 0x1f]).buffer },
+  ]) {
+    assert.equal(DmarcReport.reportKind({ ...plain, ...extra }), null, JSON.stringify(extra));
+  }
+});
+
+test('classification precedence: signatures, then ZIP hints, then GZIP hints, then XML hints', () => {
+  const zipBytes = zip([{ name: 'a.xml', data: report() }]);
+  const gzBytes = gz(report());
+  const xmlBytes = enc(report()).buffer;
+  const kind = (filename, content_type, data) => DmarcReport.reportKind({ filename, content_type, data });
+  // The bytes decide whenever they carry either signature, whatever the metadata says.
+  assert.equal(kind('report.zip', 'application/zip', gzBytes), 'gzip');
+  assert.equal(kind('report.xml', 'application/xml', gzBytes), 'gzip');
+  assert.equal(kind('report.xml.gz', 'application/gzip', zipBytes), 'zip');
+  assert.equal(kind('report.xml', 'text/xml', zipBytes), 'zip');
+  // Without a signature, a ZIP hint beats a GZIP hint, and either beats an XML hint.
+  assert.equal(kind('report.zip', 'application/gzip', xmlBytes), 'zip');
+  assert.equal(kind('report.xml.gz', 'application/zip', xmlBytes), 'zip');
+  assert.equal(kind('report.xml.gz', 'application/xml', xmlBytes), 'gzip');
+  assert.equal(kind('report.xml', 'application/x-gzip', xmlBytes), 'gzip');
+  assert.equal(kind('report.xml', 'application/xml', xmlBytes), 'xml');
+});
+
+test('a GZIP report is found, decompressed and parsed like a plain one', async () => {
+  const xml = report([record(), record({ ip: '2001:db8::7' })]);
+  const bytes = await DmarcReport.findReportXml([other, gzAttachment(gz(xml, { name: 'report.xml' }))]);
+  assert.equal(new TextDecoder().decode(bytes), xml);
+  // Recognised by type alone, by name alone, or by signature alone.
+  for (const extra of [
+    { filename: 'report', content_type: 'application/x-gzip' },
+    { filename: 'report.gzip', content_type: 'application/octet-stream' },
+    { filename: 'report.dat', content_type: 'application/octet-stream' },
+    { filename: 'report.xml', content_type: 'application/xml' },
+    { filename: 'report.zip', content_type: 'application/zip' },
+  ]) {
+    const records = await DmarcReport.parseReport(await DmarcReport.findReportXml([gzAttachment(gz(xml), extra)]));
+    assert.equal(records.length, 2, JSON.stringify(extra));
+  }
+});
+
+test('malformed compressed candidates are never read as XML', async () => {
+  // GZIP magic named .xml: fails as GZIP, not as XML.
+  await rejects(DmarcReport.findReportXml([xmlAttachment(new Uint8Array([0x1f, 0x8b, 8, 0, 1, 2]).buffer)]), /Malformed GZIP/);
+  // A GZIP name on a valid XML body: still a GZIP candidate.
+  await rejects(DmarcReport.findReportXml([gzAttachment(enc(report()).buffer, { content_type: 'application/xml' })]), /Malformed GZIP: no GZIP signature/);
+  // A GZIP type on a valid XML body named .xml.
+  await rejects(DmarcReport.findReportXml([xmlAttachment(report(), { content_type: 'application/x-gzip' })]), /Malformed GZIP/);
+  // ZIP conflicts keep failing as ZIP.
+  await rejects(DmarcReport.findReportXml([gzAttachment(enc(report()).buffer, { content_type: 'application/zip' })]), /Malformed ZIP/);
+  await rejects(DmarcReport.findReportXml([gzAttachment(enc('PK\x03\x04broken').buffer)]), /Malformed ZIP/);
+});
+
+test('ZIP, GZIP and XML candidates are counted together, once each, before parsing', async () => {
+  const archive = zipAttachment(zip([{ name: 'a.xml', data: report() }]));
+  const gzipped = gzAttachment(gz(report()));
+  const xml = xmlAttachment(report());
+  for (const set of [[archive, gzipped], [gzipped, xml], [gzipped, gzAttachment(gz(report()), { id: 6, filename: 'b.gz' })]]) {
+    await rejects(DmarcReport.findReportXml(set), /more than one DMARC report attachment \(ZIP, GZIP or XML\): 2$/);
+  }
+  await rejects(DmarcReport.findReportXml([archive, gzipped, xml, other]), /: 3$/);
+  // A malformed second candidate does not mask the ambiguity.
+  await rejects(DmarcReport.findReportXml([gzipped, gzAttachment(new ArrayBuffer(3), { id: 7 })]), /more than one/);
+  // One attachment with GZIP, ZIP and XML hints counts once.
+  assert.equal((await DmarcReport.findReportXml([gzAttachment(gz(report()), { filename: 'r.xml', content_type: 'application/zip' }), other])).byteLength, enc(report()).byteLength);
+});
+
+const badGzipReports = [
+  ['not UTF-8', gz(new Uint8Array([0x3c, 0x66, 0xff, 0x3e])), /UTF-8/],
+  ['DTD', gz('<!DOCTYPE f [<!ENTITY x "y">]>' + report([record()], { decl: '' })), /DTD/],
+  ['other encoding', gz(report([record()], { decl: '<?xml version="1.0" encoding="ISO-8859-1"?>' })), /encoding/],
+  ['wrong root', gz('<report/>'), /Not a DMARC/],
+  ['depth 33', gz(report([record({ extra: '<x>'.repeat(31) + '</x>'.repeat(31) })])), /depth 32/],
+  ['10,001 records', gz(report(Array(10001).fill(record()))), /more than 10000 records/],
+  ['partial', gz(report([record(), record({ count: 'x' })])), /count/],
+  ['corrupt', gz('hello', { crc: 7 }), /Malformed GZIP/],
+];
+for (const [name, data, pattern] of badGzipReports) {
+  test(`rejects GZIP report, showing nothing: ${name}`, async () => {
+    const root = new FakeNode('div');
+    await rejects(window.renderMessage({
+      metadata: {}, body_text: null, body_html: null, attachments: [other, gzAttachment(data)],
+    }, root, { log() {} }), pattern);
+    assert.equal(root.children.length, 0);
+  });
+}
+
+test('renderMessage renders a GZIP attachment like a zipped or plain one', async () => {
+  const xml = '\uFEFF<?xml version="1.0" encoding="UTF-8"?>' +
+    report([record({ ip: '203.0.113.9', count: '11', disposition: 'reject', spf: 'fail' })], { decl: '' });
+  const root = new FakeNode('div');
+  const logs = [];
+  await window.renderMessage({
+    metadata: {}, body_text: null, body_html: null,
+    attachments: [other, gzAttachment(gz(xml, { name: 'report.xml', hcrc: true }), { filename: 'google.com!example.org!1!2.xml.gz' })],
+  }, root, { log: (level, text) => logs.push([level, text]) });
+  const rows = root.findAll('tbody')[0].findAll('tr');
+  assert.deepEqual(rows.map((tr) => tr.children.map((td) => td.textContent)), [['203.0.113.9', '11', 'reject', 'fail', 'fail']]);
+  assert.deepEqual(logs, [['info', 'Rendered 1 DMARC record(s)']]);
 });
