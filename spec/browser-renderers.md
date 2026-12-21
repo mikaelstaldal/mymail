@@ -1,7 +1,7 @@
 # Custom browser renderers
 
 Owner-installed JavaScript presents selected received messages in a custom view. For example, the
-[DMARC renderer](renderers/dmarc.md) reads an attached ZIP/XML report and displays a table. The host supplies a
+[DMARC renderer](renderers/dmarc.md) reads an attached ZIP or plain XML report and displays a table. The host supplies a
 generic presentation mechanism and does not interpret reports itself; that is renderer code, whether first-party or
 third-party. Rendering never rewrites original messages or performs unattended automation.
 

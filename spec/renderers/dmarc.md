@@ -1,7 +1,8 @@
 # DMARC report renderer
 
 A first-party [custom browser renderer](../browser-renderers.md) that presents a DMARC aggregate report attached to a
-received message as a table. Its code is in [`renderers/dmarc/`](../../renderers/dmarc/) and installs like any other
+received message, either as a ZIP archive or as a plain XML file, as a table. Its code is in
+[`renderers/dmarc/`](../../renderers/dmarc/) and installs like any other
 registration; everything about registration, the frame, protocol version 1, limits and isolation is the generic
 contract in [browser-renderers.md](../browser-renderers.md). This document specifies only what the DMARC renderer does
 with its input. Install it with `-renderers renderers` from this checkout, or copy `renderers/dmarc/` into a registry
@@ -18,7 +19,10 @@ Its [Appendix A](https://www.rfc-editor.org/rfc/rfc9990.html#appendix-A) defines
 [Appendix C](https://www.rfc-editor.org/rfc/rfc7489.html#appendix-C) describe the earlier aggregate-report format.
 
 This renderer implements the bounded ZIP/XML subset documented below, not full RFC or XML-schema validation.
-In particular, RFC 9990 specifies plain XML or GZIP attachments; this renderer currently accepts ZIP attachments only.
+RFC 9990 specifies plain XML or GZIP attachments. This renderer accepts plain XML and ZIP attachments.
+**GZIP is not supported**, and GZIP data is never decompressed: a `report.xml.gz` with a GZIP (or any non-XML) MIME
+type is not a report candidate, so a message whose only report is GZIP-compressed fails with “no DMARC report
+attachment (ZIP or XML)”; one mislabelled with an XML filename or MIME type is parsed as XML and fails.
 
 ## Registration
 
@@ -35,10 +39,31 @@ It uses no third-party code or `DOMParser`. Beyond the generic browser facilitie
 
 ## Attachment selection
 
-A ZIP candidate has a case-insensitive `.zip` filename suffix, MIME type `application/zip` or
-`application/x-zip-compressed`, or a ZIP local-header signature at byte zero. Count candidates before parsing: exactly
-one is required. Other, non-ZIP attachments are ignored; no candidate, or multiple candidates, fail with an explanation.
-A candidate with malformed ZIP data fails rather than being ignored.
+Each attachment is classified once, as a ZIP candidate, an XML candidate, or neither. MIME types are compared by
+their base type only: parameters after `;` are dropped, surrounding whitespace is trimmed and case is ignored.
+
+- A **ZIP candidate** has a case-insensitive `.zip` filename suffix, MIME type `application/zip` or
+  `application/x-zip-compressed`, or a ZIP local-header signature at byte zero.
+- An **XML candidate** is any attachment that is not a ZIP candidate and has a case-insensitive `.xml` filename
+  suffix or MIME type `application/xml` or `text/xml`.
+
+ZIP classification takes precedence when the hints conflict: an attachment named `report.xml` that carries a ZIP
+signature or a ZIP MIME type, or one named `.zip` with an XML MIME type, is a ZIP candidate and is parsed only as a
+ZIP. Otherwise a malformed ZIP labelled as XML would be read as XML, or fail with a misleading XML error, instead of
+failing as the malformed ZIP it is.
+
+Count ZIP and XML candidates together, each attachment once, before parsing anything: exactly one is required.
+Other attachments are ignored. No candidate fails with “no DMARC report attachment (ZIP or XML)”; more than one —
+two ZIPs, two XML files, or one of each — fails with “more than one DMARC report attachment (ZIP or XML)”, even
+when only one of them would parse. A candidate with malformed data fails rather than being ignored.
+
+## Plain XML
+
+A plain XML candidate's actual attachment bytes (not its declared `size`) must be at most 8 MiB, the same ceiling as
+a ZIP's expanded bytes, checked before any decoding. Exactly 8 MiB is accepted. Its bytes then go to the same
+[XML](#xml) parser, [report validation](#report-validation) and [output](#output) as a report extracted from a ZIP;
+there is no separate code path. The attachment's MIME `charset` parameter is ignored: the bytes must be UTF-8 as
+below.
 
 ## ZIP
 
@@ -55,7 +80,8 @@ Parse the ZIP container in JavaScript and never extract files to disk.
 
 ## XML
 
-Parse a bounded UTF-8 XML subset in JavaScript:
+Parse a bounded UTF-8 XML subset in JavaScript, whether the report came from a ZIP or a plain XML attachment. Report
+bytes are bounded to 8 MiB before UTF-8 decoding in either case.
 
 - Allow the XML declaration, elements, quoted attributes, comments, CDATA and predefined or numeric character
   references.
@@ -90,8 +116,10 @@ and no partial report is displayed.
 
 ## Verification
 
-`renderers/dmarc/test/dmarc.test.mjs` exercises decompression, the ZIP and XML limits, report validation and
-rendering without partial results. It runs in `build.sh` and as `TestFirstPartyRenderers/dmarc` in `go test
-./internal/renderers`.
+`renderers/dmarc/test/dmarc.test.mjs` exercises decompression, the ZIP and XML limits, attachment classification
+(including ZIP precedence and combined ZIP/XML counting), the plain-XML byte ceiling at exactly 8 MiB and one byte
+over, report validation and rendering without partial results. It runs in `build.sh` and as
+`TestFirstPartyRenderers/dmarc` in `go test ./internal/renderers`.
 The end-to-end suite installs this directory in the temporary registry `test-e2e.sh` builds, and feeds it the hostile
-and boundary archives generated by `e2e/fixtures/renderers/generate-dmarc-inputs.mjs`.
+and boundary archives and plain XML reports generated by `e2e/fixtures/renderers/generate-dmarc-inputs.mjs`; the
+8 MiB plain-XML boundary is built by the spec at run time.

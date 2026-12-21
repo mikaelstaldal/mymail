@@ -4,8 +4,9 @@
 // defines window.renderMessage (renderer protocol version 1) and a helper
 // global, DmarcReport, and starts no work at load.
 //
-// It finds exactly one ZIP attachment, which must hold exactly one XML file,
-// parses it as a DMARC aggregate report and shows one table row per record.
+// It finds exactly one report attachment — a ZIP holding exactly one XML file,
+// or a plain XML file (GZIP is not supported) — parses it as a DMARC aggregate
+// report and shows one table row per record.
 // Every value from the message is inserted as text, never as HTML. Any
 // failure — a limit, malformed data, a missing or invalid field — throws, so
 // the host falls back to the original view; nothing partial is shown.
@@ -15,6 +16,10 @@ var DmarcReport = (function () {
   var MAX_RECORDS = 10000;
   var MAX_DEPTH = 32;
   var MAX_COUNT = 9007199254740991n;
+  // The report's XML bytes, whether expanded from a ZIP (where DmarcZip
+  // enforces it as bytes are inflated) or attached as plain XML (checked
+  // here, on the actual bytes, before any decoding).
+  var MAX_REPORT_BYTES = DmarcZip.MAX_EXPANDED;
 
   var REQUIRED = {
     'row/source_ip': 'sourceIp',
@@ -43,17 +48,43 @@ var DmarcReport = (function () {
       DmarcZip.hasLocalSignature(new Uint8Array(attachment.data));
   }
 
-  // findReportXml returns the bytes of the single XML report in the single
-  // ZIP attachment.
+  function isXmlCandidate(attachment) {
+    var type = baseType(attachment.content_type);
+    return /\.xml$/i.test(attachment.filename) || type === 'application/xml' || type === 'text/xml';
+  }
+
+  // reportKind classifies an attachment as 'zip', 'xml' or null (not a
+  // report). ZIP takes precedence: an attachment with both ZIP and XML hints
+  // (say report.xml with a ZIP signature, or application/zip named .xml) is a
+  // ZIP candidate, so malformed ZIP data fails instead of being read as XML.
+  function reportKind(attachment) {
+    if (isZipCandidate(attachment)) {
+      return 'zip';
+    }
+    return isXmlCandidate(attachment) ? 'xml' : null;
+  }
+
+  // findReportXml returns the bytes of the single XML report: either the one
+  // XML file in the single ZIP attachment, or the single plain XML
+  // attachment. Candidates of both kinds are counted together, once each,
+  // before anything is parsed.
   async function findReportXml(attachments) {
-    var candidates = attachments.filter(isZipCandidate);
+    var candidates = attachments.filter(function (a) { return reportKind(a) !== null; });
     if (candidates.length === 0) {
-      throw ReportError('The message has no ZIP attachment');
+      throw ReportError('The message has no DMARC report attachment (ZIP or XML)');
     }
     if (candidates.length > 1) {
-      throw ReportError('The message has more than one ZIP attachment');
+      throw ReportError('The message has more than one DMARC report attachment (ZIP or XML): ' + candidates.length);
     }
-    var entries = await DmarcZip.read(candidates[0].data);
+    var candidate = candidates[0];
+    if (reportKind(candidate) === 'xml') {
+      var bytes = new Uint8Array(candidate.data);
+      if (bytes.byteLength > MAX_REPORT_BYTES) {
+        throw ReportError('The XML report attachment is larger than ' + MAX_REPORT_BYTES + ' bytes');
+      }
+      return bytes;
+    }
+    var entries = await DmarcZip.read(candidate.data);
     var files = entries.filter(function (e) { return !e.isDir; });
     if (files.length !== 1) {
       throw ReportError('The ZIP archive must contain exactly one report file, not ' + files.length);
@@ -137,6 +168,9 @@ var DmarcReport = (function () {
 
   // parseReport parses report XML bytes (UTF-8, optional BOM) into records.
   async function parseReport(bytes) {
+    if (bytes.byteLength > MAX_REPORT_BYTES) {
+      throw ReportError('The report is larger than ' + MAX_REPORT_BYTES + ' bytes');
+    }
     var text;
     try {
       text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); // strips a BOM
@@ -270,7 +304,10 @@ var DmarcReport = (function () {
   return Object.freeze({
     MAX_RECORDS: MAX_RECORDS,
     MAX_DEPTH: MAX_DEPTH,
+    MAX_REPORT_BYTES: MAX_REPORT_BYTES,
     isZipCandidate: isZipCandidate,
+    isXmlCandidate: isXmlCandidate,
+    reportKind: reportKind,
     findReportXml: findReportXml,
     parseReport: parseReport,
     isIPv4: isIPv4,

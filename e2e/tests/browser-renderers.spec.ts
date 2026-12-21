@@ -9,8 +9,9 @@
 // Where a test replaces an API response with page.route, only *input* is
 // replaced (a message detail, an attachment, a registry listing) — never the
 // frame, the bootstrap or renderer code. DMARC inputs are real deflated
-// archives built by fixtures/renderers/generate-dmarc-inputs.mjs, whose
-// cases.json supplies every DMARC test's expectation.
+// archives and plain XML reports built by
+// fixtures/renderers/generate-dmarc-inputs.mjs, whose cases.json supplies
+// every DMARC fixture test's expectation.
 //
 // Failure reasons are asserted, not just "a Retry appeared": otherwise a
 // renderer that never ran (unregistered, timed out, stale binary) would make
@@ -532,6 +533,7 @@ test.describe('trusted UI around a failed renderer', () => {
 
 // ---- DMARC renderer -------------------------------------------------------
 
+/** `file` is a fixture in dmarc-inputs/, with its extension; `bytes` is an inline body. */
 interface Attachment { file?: string; bytes?: string; filename: string; content_type: string }
 
 /** Opens a message whose attachments are replaced by `attachments`, with the DMARC renderer selected. */
@@ -544,13 +546,23 @@ async function openDmarc(page: Page, request: APIRequestContext, attachments: At
   } }));
   for (const [i, a] of attachments.entries()) {
     await page.route(`**/api/v1/attachments/${987000 + i}`, route => route.fulfill(a.file
-      ? { path: `fixtures/renderers/dmarc-inputs/${a.file}.zip`, contentType: a.content_type }
+      ? { path: `fixtures/renderers/dmarc-inputs/${a.file}`, contentType: a.content_type }
       : { body: a.bytes!, contentType: a.content_type }));
   }
   await page.goto(`/#/message/${id}`);
 }
 
-const report = (file: string): Attachment => ({ file, filename: 'report.zip', content_type: 'application/zip' });
+const report = (file: string): Attachment => ({ file: `${file}.zip`, filename: 'report.zip', content_type: 'application/zip' });
+const xmlReport = (file: string): Attachment => ({ file: `${file}.xml`, filename: 'report.xml', content_type: 'application/xml' });
+
+const MIB = 1024 * 1024;
+const ROW = '<record><row><source_ip>192.0.2.1</source_ip><count>42</count><policy_evaluated>' +
+  '<disposition>reject</disposition><spf>pass</spf><dkim>fail</dkim></policy_evaluated></row></record>';
+/** A valid one-record report of exactly `size` bytes (ASCII), padded with a comment. */
+function paddedReport(size: number): string {
+  const shell = `<feedback><!---->${ROW}</feedback>`.length;
+  return `<feedback><!--${'x'.repeat(size - shell)}-->${ROW}</feedback>`;
+}
 const dataRows = (page: Page) => frame(page, DMARC).locator('tbody tr');
 
 /** A parser rejection: the renderer itself reported it (not a timeout, not a protocol error). */
@@ -561,9 +573,9 @@ async function expectReportRejected(page: Page) {
 }
 
 test.describe('DMARC renderer', () => {
-  for (const [name, c] of Object.entries(dmarcCases as Record<string, { expect: string; rows?: number; why: string }>)) {
+  for (const [name, c] of Object.entries(dmarcCases as Record<string, { expect: string; rows?: number; format: string; why: string }>)) {
     test(`${name}: ${c.expect} — ${c.why}`, async ({ page, request }) => {
-      await openDmarc(page, request, [report(name)]);
+      await openDmarc(page, request, [c.format === 'xml' ? xmlReport(name) : report(name)]);
       if (c.expect === 'render') {
         await expect(dataRows(page)).toHaveCount(c.rows!, { timeout: 10000 });
         await expect(failure(page)).toHaveCount(0);
@@ -572,7 +584,7 @@ test.describe('DMARC renderer', () => {
         await expectReportRejected(page);
       }
       // Attachments stay downloadable in every mode.
-      await expect(page.getByRole('link', { name: /^report\.zip/ })).toBeVisible();
+      await expect(page.getByRole('link', { name: new RegExp(`^report\\.${c.format}`) })).toBeVisible();
       await expect(page.locator('.msg-detail-header')).toBeVisible();
     });
   }
@@ -591,7 +603,7 @@ test.describe('DMARC renderer', () => {
     await expect(frame(page, DMARC).getByText('alert(1)')).toHaveCount(0);
   });
 
-  test('a non-ZIP attachment beside the report is ignored', async ({ page, request }) => {
+  test('a non-report attachment beside the ZIP report is ignored', async ({ page, request }) => {
     await openDmarc(page, request, [
       { bytes: 'just notes', filename: 'notes.txt', content_type: 'text/plain' },
       report('valid'),
@@ -600,30 +612,98 @@ test.describe('DMARC renderer', () => {
   });
 
   test('a ZIP recognised only by content type is parsed', async ({ page, request }) => {
-    await openDmarc(page, request, [{ file: 'valid', filename: 'report', content_type: 'application/x-zip-compressed' }]);
+    await openDmarc(page, request, [{ file: 'valid.zip', filename: 'report', content_type: 'application/x-zip-compressed' }]);
     await expect(dataRows(page)).toHaveCount(1);
   });
 
   test('a ZIP recognised only by its signature is parsed', async ({ page, request }) => {
-    await openDmarc(page, request, [{ file: 'valid', filename: 'report.dat', content_type: 'application/octet-stream' }]);
+    await openDmarc(page, request, [{ file: 'valid.zip', filename: 'report.dat', content_type: 'application/octet-stream' }]);
     await expect(dataRows(page)).toHaveCount(1);
   });
 
   test('a signature-only candidate with malformed data fails rather than being ignored', async ({ page, request }) => {
     await openDmarc(page, request, [
-      { file: 'malformed-zip', filename: 'blob.dat', content_type: 'application/octet-stream' },
+      { file: 'malformed-zip.zip', filename: 'blob.dat', content_type: 'application/octet-stream' },
       report('valid'),
     ]);
     await expectReportRejected(page);
   });
 
-  test('two ZIP attachments fail', async ({ page, request }) => {
-    await openDmarc(page, request, [report('valid'), { file: 'valid', filename: 'second.ZIP', content_type: 'application/octet-stream' }]);
+  test('two ZIP attachments fail as more than one report attachment', async ({ page, request }) => {
+    await openDmarc(page, request, [report('valid'), { file: 'valid.zip', filename: 'second.ZIP', content_type: 'application/octet-stream' }]);
     await expectReportRejected(page);
+    await expect(failure(page)).toContainText('more than one DMARC report attachment (ZIP or XML)');
   });
 
-  test('no ZIP attachment fails', async ({ page, request }) => {
+  test('no report attachment fails', async ({ page, request }) => {
     await openDmarc(page, request, [{ bytes: 'not an archive', filename: 'report.txt', content_type: 'text/plain' }]);
     await expectReportRejected(page);
+    await expect(failure(page)).toContainText('no DMARC report attachment (ZIP or XML)');
+  });
+
+  // ---- plain XML attachments ----
+
+  test('plain XML report shows the record fields, as text, beside an ignored attachment', async ({ page, request }) => {
+    await openDmarc(page, request, [
+      { bytes: 'just notes', filename: 'notes.txt', content_type: 'text/plain' },
+      xmlReport('xml-syntax'),
+    ]);
+    const rows = dataRows(page);
+    await expect(rows).toHaveCount(2);
+    const cells = await rows.evaluateAll(trs => trs.map(tr => [...tr.querySelectorAll('td')].map(td => td.textContent)));
+    expect(cells).toEqual([
+      ['2001:db8::1', '42', 'reject', 'pass', 'fail'],
+      ['198.51.100.7', '0', 'none', 'pass', 'pass'],
+    ]);
+    await expect(frame(page, DMARC).getByText('alert(1)')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /^notes\.txt/ })).toBeVisible();
+  });
+
+  test('plain XML recognised only by content type, with parameters and case, is parsed', async ({ page, request }) => {
+    await openDmarc(page, request, [{ file: 'xml-valid.xml', filename: 'report', content_type: 'Text/XML; charset=UTF-8' }]);
+    await expect(dataRows(page)).toHaveCount(1);
+  });
+
+  test('plain XML recognised only by its .XML name is parsed', async ({ page, request }) => {
+    await openDmarc(page, request, [{ file: 'xml-valid.xml', filename: 'REPORT.XML', content_type: 'application/octet-stream' }]);
+    await expect(dataRows(page)).toHaveCount(1);
+  });
+
+  test('plain XML of exactly 8 MiB renders', async ({ page, request }) => {
+    const body = paddedReport(8 * MIB);
+    expect(body.length).toBe(8 * MIB);
+    await openDmarc(page, request, [{ bytes: body, filename: 'report.xml', content_type: 'application/xml' }]);
+    await expect(dataRows(page)).toHaveCount(1, { timeout: 15000 });
+    await expect(failure(page)).toHaveCount(0);
+  });
+
+  test('plain XML of 8 MiB + 1 byte fails on size', async ({ page, request }) => {
+    await openDmarc(page, request, [{ bytes: paddedReport(8 * MIB + 1), filename: 'report.xml', content_type: 'application/xml' }]);
+    await expectReportRejected(page);
+    await expect(failure(page)).toContainText('larger than 8388608 bytes');
+  });
+
+  test('a ZIP and a plain XML report together fail as ambiguous', async ({ page, request }) => {
+    await openDmarc(page, request, [report('valid'), xmlReport('xml-valid')]);
+    await expectReportRejected(page);
+    await expect(failure(page)).toContainText('more than one DMARC report attachment (ZIP or XML)');
+  });
+
+  test('two plain XML reports fail as ambiguous', async ({ page, request }) => {
+    await openDmarc(page, request, [xmlReport('xml-valid'), { file: 'xml-valid.xml', filename: 'other.xml', content_type: 'text/plain' }]);
+    await expectReportRejected(page);
+    await expect(failure(page)).toContainText('more than one DMARC report attachment (ZIP or XML)');
+  });
+
+  test('a malformed ZIP named .xml fails as a ZIP rather than being read as XML', async ({ page, request }) => {
+    await openDmarc(page, request, [{ file: 'malformed-zip.zip', filename: 'report.xml', content_type: 'application/xml' }]);
+    await expectReportRejected(page);
+    await expect(failure(page)).toContainText('Malformed ZIP');
+  });
+
+  test('a GZIP report is not a report attachment', async ({ page, request }) => {
+    await openDmarc(page, request, [{ bytes: '\x1f\x8b gzip', filename: 'report.xml.gz', content_type: 'application/gzip' }]);
+    await expectReportRejected(page);
+    await expect(failure(page)).toContainText('no DMARC report attachment (ZIP or XML)');
   });
 });

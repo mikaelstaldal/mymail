@@ -272,13 +272,136 @@ test('ZIP candidates: by name, by type, or by signature', () => {
 
 test('attachment-level failures', async () => {
   const one = zip([{ name: 'a.xml', data: report() }]);
-  await rejects(DmarcReport.findReportXml([]), /no ZIP attachment/);
-  await rejects(DmarcReport.findReportXml([zipAttachment(one), zipAttachment(one, { id: 2 })]), /more than one ZIP/);
+  await rejects(DmarcReport.findReportXml([]), /no DMARC report attachment \(ZIP or XML\)/);
+  await rejects(DmarcReport.findReportXml([zipAttachment(one), zipAttachment(one, { id: 2 })]), /more than one DMARC report attachment \(ZIP or XML\): 2/);
   // A candidate with malformed data fails rather than being ignored.
   await rejects(DmarcReport.findReportXml([zipAttachment(enc('not a zip').buffer)]), /Malformed ZIP/);
   await rejects(DmarcReport.findReportXml([zipAttachment(zip([{ name: 'a.xml', data: 'x' }, { name: 'b.xml', data: 'y' }]))]), /exactly one report file, not 2/);
   await rejects(DmarcReport.findReportXml([zipAttachment(zip([{ name: 'd/', method: 0 }]))]), /exactly one report file, not 0/);
   await rejects(DmarcReport.findReportXml([zipAttachment(zip([{ name: 'a.txt', data: 'x' }]))]), /not an \.xml file/);
+});
+
+// ---- report: plain XML attachments ---------------------------------------
+
+const xmlAttachment = (data, extra = {}) => {
+  const buffer = typeof data === 'string' ? enc(data).buffer : data;
+  return { id: 3, filename: 'report.xml', content_type: 'application/xml', size: buffer.byteLength, data: buffer, ...extra };
+};
+const other = { id: 9, filename: 'notes.txt', content_type: 'text/plain', size: 5, data: enc('notes').buffer };
+
+// padTo returns a valid report of exactly n UTF-8 bytes, padded with a comment.
+function padTo(n) {
+  const shell = report([record()], { decl: '', open: '<feedback><!---->' });
+  assert.ok(n >= shell.length);
+  return report([record()], { decl: '', open: `<feedback><!--${'x'.repeat(n - shell.length)}-->` });
+}
+
+test('XML candidates: by .xml name or XML content type, parameters and case normalized', () => {
+  const plain = { filename: 'x.bin', content_type: 'application/octet-stream', data: enc('<feedback/>').buffer };
+  assert.equal(DmarcReport.isXmlCandidate(plain), false);
+  assert.equal(DmarcReport.reportKind(plain), null);
+  for (const extra of [
+    { filename: 'report.xml' }, { filename: 'REPORT.XmL' },
+    { content_type: 'application/xml' }, { content_type: 'Text/XML; charset=UTF-8' },
+    { content_type: ' APPLICATION/XML ;name="r"' },
+  ]) {
+    assert.equal(DmarcReport.reportKind({ ...plain, ...extra }), 'xml', JSON.stringify(extra));
+  }
+  // Not XML: a suffix in the middle, or XML-flavoured types that are not these two.
+  for (const extra of [
+    { filename: 'report.xml.txt' }, { filename: 'reportxml' },
+    { content_type: 'application/xhtml+xml' }, { content_type: 'application/xml-dtd' }, { content_type: 'text/plain; x=text/xml' },
+  ]) {
+    assert.equal(DmarcReport.reportKind({ ...plain, ...extra }), null, JSON.stringify(extra));
+  }
+  // GZIP is not a report format this renderer accepts.
+  assert.equal(DmarcReport.reportKind({ ...plain, filename: 'report.xml.gz', content_type: 'application/gzip' }), null);
+});
+
+test('ZIP classification takes precedence over XML hints', () => {
+  const archive = zip([{ name: 'a.xml', data: report() }]);
+  // XML name or type, ZIP signature.
+  assert.equal(DmarcReport.reportKind({ filename: 'report.xml', content_type: 'application/xml', data: archive }), 'zip');
+  // XML name, ZIP type; XML type, ZIP name: the data is not even a ZIP.
+  const text = enc(report()).buffer;
+  assert.equal(DmarcReport.reportKind({ filename: 'report.xml', content_type: 'application/zip', data: text }), 'zip');
+  assert.equal(DmarcReport.reportKind({ filename: 'report.zip', content_type: 'text/xml', data: text }), 'zip');
+});
+
+test('a plain XML attachment is the report, beside ignored non-report attachments', async () => {
+  const xml = report();
+  const bytes = await DmarcReport.findReportXml([other, xmlAttachment(xml), { ...other, id: 10, filename: 'logo.png', content_type: 'image/png' }]);
+  assert.equal(new TextDecoder().decode(bytes), xml);
+  // Recognised by type alone, or by name alone.
+  await DmarcReport.findReportXml([xmlAttachment(xml, { filename: 'report', content_type: 'text/xml; charset=utf-8' })]);
+  await DmarcReport.findReportXml([xmlAttachment(xml, { content_type: 'application/octet-stream' })]);
+});
+
+test('a malformed ZIP with XML hints fails as a ZIP, not as XML', async () => {
+  // Both carry the ZIP signature; neither is a valid archive.
+  const broken = enc('PK\x03\x04<feedback/>').buffer;
+  await rejects(DmarcReport.findReportXml([xmlAttachment(broken)]), /Malformed ZIP/);
+  // A valid XML body labelled as a ZIP is still treated as a ZIP.
+  await rejects(DmarcReport.findReportXml([xmlAttachment(report(), { content_type: 'application/zip' })]), /ZIP/);
+});
+
+test('ZIP and XML candidates are counted together, once each', async () => {
+  const archive = zipAttachment(zip([{ name: 'a.xml', data: report() }]));
+  const xml = xmlAttachment(report());
+  await rejects(DmarcReport.findReportXml([archive, xml]), /more than one DMARC report attachment \(ZIP or XML\): 2/);
+  await rejects(DmarcReport.findReportXml([xml, xmlAttachment(report(), { id: 4, filename: 'b.XML' })]), /: 2$/);
+  // An attachment with both ZIP and XML hints counts once, not twice.
+  await DmarcReport.findReportXml([xmlAttachment(archive.data)]);
+  await rejects(DmarcReport.findReportXml([xmlAttachment(archive.data), xml, other]), /: 2$/);
+  // Counting happens before parsing: a malformed second candidate does not mask the ambiguity.
+  await rejects(DmarcReport.findReportXml([xml, xmlAttachment('<bad', { id: 5 })]), /more than one/);
+  await rejects(DmarcReport.findReportXml([other]), /no DMARC report attachment/);
+});
+
+test('plain XML is bounded at exactly 8 MiB of actual bytes', async () => {
+  const limit = 8 * 1024 * 1024;
+  assert.equal(DmarcReport.MAX_REPORT_BYTES, limit);
+  assert.equal(DmarcReport.MAX_REPORT_BYTES, DmarcZip.MAX_EXPANDED);
+  const exact = padTo(limit);
+  assert.equal(enc(exact).byteLength, limit);
+  const records = await DmarcReport.parseReport(await DmarcReport.findReportXml([xmlAttachment(exact)]));
+  assert.equal(records.length, 1);
+  // One byte over fails before decoding, whatever the attachment claims its size is.
+  const over = xmlAttachment(padTo(limit + 1), { size: 10 });
+  await rejects(DmarcReport.findReportXml([over]), /XML report attachment is larger than 8388608 bytes/);
+  // Even bytes that are not UTF-8 fail on size first: nothing was decoded.
+  await rejects(DmarcReport.findReportXml([xmlAttachment(new Uint8Array(limit + 1).fill(0xff).buffer)]), /larger than/);
+  // parseReport enforces the same ceiling for any caller.
+  await rejects(DmarcReport.parseReport(new Uint8Array(limit + 1)), /larger than 8388608 bytes/);
+});
+
+const badPlainXml = [
+  ['malformed', '<feedback><record></feedback>', /mismatched/],
+  ['DTD with entities', '<!DOCTYPE f [<!ENTITY x SYSTEM "https://renderer.invalid/e">]>' + report([record()], { decl: '' }), /DTD/],
+  ['other encoding', report([record()], { decl: '<?xml version="1.0" encoding="ISO-8859-1"?>' }), /encoding/],
+  ['invalid UTF-8', new Uint8Array([0x3c, 0x66, 0xff, 0x3e]).buffer, /UTF-8/],
+  ['depth 33', report([record({ extra: '<x>'.repeat(31) + '</x>'.repeat(31) })]), /depth 32/],
+  ['10,001 records', report(Array(10001).fill(record())), /more than 10000 records/],
+  ['invalid field', report([record(), record({ count: 'x' })]), /count/],
+  ['wrong root', '<report/>', /Not a DMARC/],
+];
+for (const [name, data, pattern] of badPlainXml) {
+  test(`rejects plain XML report: ${name}`, async () => {
+    const root = new FakeNode('div');
+    await rejects(window.renderMessage({
+      metadata: {}, body_text: null, body_html: null, attachments: [other, xmlAttachment(data)],
+    }, root, { log() {} }), pattern);
+    assert.equal(root.children.length, 0);
+  });
+}
+
+test('plain XML shares the report parser: BOM, declaration, depth and record limits', async () => {
+  const bom = '\uFEFF<?xml version="1.0" encoding="UTF-8"?>' + report([record()], { decl: '' });
+  assert.equal((await DmarcReport.parseReport(await DmarcReport.findReportXml([xmlAttachment(bom)]))).length, 1);
+  const deep = report([record({ extra: '<x>'.repeat(30) + '</x>'.repeat(30) })]);
+  assert.equal((await DmarcReport.parseReport(await DmarcReport.findReportXml([xmlAttachment(deep)]))).length, 1);
+  const many = report(Array(10000).fill(record()));
+  assert.equal((await DmarcReport.parseReport(await DmarcReport.findReportXml([xmlAttachment(many)]))).length, 10000);
 });
 
 // ---- report: XML -------------------------------------------------------
@@ -400,6 +523,28 @@ test('renderMessage shows one row per record, as text', async () => {
   assert.match(root.textContent, /2 records, 7 messages/);
   assert.deepEqual(logs, [['info', 'Rendered 2 DMARC record(s)']]);
   assert.equal(document.head.findAll('style').length, 1);
+});
+
+test('renderMessage renders a plain XML attachment like a zipped one', async () => {
+  const xml = report([record({ ip: '198.51.100.7', count: '4', disposition: 'quarantine' })]);
+  const root = new FakeNode('div');
+  const logs = [];
+  await window.renderMessage({
+    metadata: {}, body_text: null, body_html: null,
+    attachments: [other, xmlAttachment(xml, { filename: 'example.com!example.org!1!2.xml', content_type: 'text/xml; charset="utf-8"' })],
+  }, root, { log: (level, text) => logs.push([level, text]) });
+  const rows = root.findAll('tbody')[0].findAll('tr');
+  assert.deepEqual(rows.map((tr) => tr.children.map((td) => td.textContent)), [['198.51.100.7', '4', 'quarantine', 'pass', 'fail']]);
+  assert.deepEqual(logs, [['info', 'Rendered 1 DMARC record(s)']]);
+});
+
+test('renderMessage fails, showing nothing, on mixed ZIP and XML report attachments', async () => {
+  const root = new FakeNode('div');
+  await rejects(window.renderMessage({
+    metadata: {}, body_text: null, body_html: null,
+    attachments: [zipAttachment(zip([{ name: 'r.xml', data: report() }])), xmlAttachment(report())],
+  }, root, { log() {} }), /more than one DMARC report attachment/);
+  assert.equal(root.children.length, 0);
 });
 
 test('renderMessage fails, showing nothing, on an invalid report', async () => {

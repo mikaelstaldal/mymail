@@ -2,205 +2,307 @@
   "valid": {
     "expect": "render",
     "rows": 1,
+    "format": "zip",
     "why": "deflate, one record"
   },
   "valid-stored": {
     "expect": "render",
     "rows": 1,
+    "format": "zip",
     "why": "stored (method 0)"
   },
   "valid-descriptor": {
     "expect": "render",
     "rows": 1,
+    "format": "zip",
     "why": "flag bit 3 data descriptor matching the central directory"
   },
   "valid-syntax": {
     "expect": "render",
     "rows": 3,
+    "format": "zip",
     "why": "BOM, UTF-8 declaration, comments, CDATA, references, attributes, whitespace, IPv6, max count, unknown and optional sections"
   },
   "boundary-depth": {
     "expect": "render",
     "rows": 1,
+    "format": "zip",
     "why": "XML depth exactly 32"
   },
   "boundary-entries": {
     "expect": "render",
     "rows": 1,
+    "format": "zip",
     "why": "exactly 16 entries (15 directories + report)"
   },
   "boundary-records": {
     "expect": "render",
     "rows": 10000,
+    "format": "zip",
     "why": "exactly 10,000 records"
   },
   "boundary-expanded": {
     "expect": "render",
     "rows": 1,
+    "format": "zip",
     "why": "exactly 8 MiB expanded"
   },
   "depth": {
     "expect": "fail",
+    "format": "zip",
     "why": "XML depth 33"
   },
   "entries": {
     "expect": "fail",
+    "format": "zip",
     "why": "17 entries (16 directories + report)"
   },
   "records": {
     "expect": "fail",
+    "format": "zip",
     "why": "10,001 records"
   },
   "expanded": {
     "expect": "fail",
+    "format": "zip",
     "why": "8 MiB + 1 expanded"
   },
   "expanded-lying": {
     "expect": "fail",
+    "format": "zip",
     "why": "declares 200 bytes, inflates to 64 MiB: must stop as bytes are produced"
   },
   "malformed-zip": {
     "expect": "fail",
+    "format": "zip",
     "why": "truncated local header"
   },
   "crc-mismatch": {
     "expect": "fail",
+    "format": "zip",
     "why": "CRC differs from data"
   },
   "size-mismatch": {
     "expect": "fail",
+    "format": "zip",
     "why": "declared size larger than data"
   },
   "local-mismatch": {
     "expect": "fail",
+    "format": "zip",
     "why": "local header size disagrees with central directory"
   },
   "local-name-mismatch": {
     "expect": "fail",
+    "format": "zip",
     "why": "local header names a different file"
   },
   "descriptor-mismatch": {
     "expect": "fail",
+    "format": "zip",
     "why": "data descriptor disagrees with central directory"
   },
   "overlap": {
     "expect": "fail",
+    "format": "zip",
     "why": "two central entries share one local entry range"
   },
   "encrypted": {
     "expect": "fail",
+    "format": "zip",
     "why": "encryption flag"
   },
   "method-bzip2": {
     "expect": "fail",
+    "format": "zip",
     "why": "unsupported method 12"
   },
   "zip64": {
     "expect": "fail",
+    "format": "zip",
     "why": "ZIP64 extra field and 0xFFFFFFFF sizes"
   },
   "multipart": {
     "expect": "fail",
+    "format": "zip",
     "why": "EOCD names disk 1"
   },
   "path-parent": {
     "expect": "fail",
+    "format": "zip",
     "why": "unsafe ../ path"
   },
   "path-absolute": {
     "expect": "fail",
+    "format": "zip",
     "why": "absolute path"
   },
   "path-backslash": {
     "expect": "fail",
+    "format": "zip",
     "why": "backslash traversal"
   },
   "two-reports": {
     "expect": "fail",
+    "format": "zip",
     "why": "two XML files"
   },
   "not-xml-name": {
     "expect": "fail",
+    "format": "zip",
     "why": "report not named .xml"
   },
   "empty-archive": {
     "expect": "fail",
+    "format": "zip",
     "why": "no entries"
   },
   "directory-with-data": {
     "expect": "fail",
+    "format": "zip",
     "why": "a directory entry carrying data"
   },
   "malformed-xml": {
     "expect": "fail",
+    "format": "zip",
     "why": "unclosed element"
   },
   "entities": {
     "expect": "fail",
+    "format": "zip",
     "why": "DTD with external entity"
   },
   "entity-reference": {
     "expect": "fail",
+    "format": "zip",
     "why": "undeclared reference &x;"
   },
   "processing-instruction": {
     "expect": "fail",
+    "format": "zip",
     "why": "processing instruction other than the declaration"
   },
   "encoding-latin1": {
     "expect": "fail",
+    "format": "zip",
     "why": "declaration names ISO-8859-1"
   },
   "invalid-utf8": {
     "expect": "fail",
+    "format": "zip",
     "why": "bytes that are not UTF-8"
   },
   "bad-nesting": {
     "expect": "fail",
+    "format": "zip",
     "why": "crossed elements"
   },
   "wrong-root": {
     "expect": "fail",
+    "format": "zip",
     "why": "root is not feedback"
   },
   "no-records": {
     "expect": "fail",
+    "format": "zip",
     "why": "zero records"
   },
   "missing-dkim": {
     "expect": "fail",
+    "format": "zip",
     "why": "required field missing"
   },
   "duplicate-spf": {
     "expect": "fail",
+    "format": "zip",
     "why": "required field twice"
   },
   "bad-ip": {
     "expect": "fail",
+    "format": "zip",
     "why": "invalid IPv4 literal"
   },
   "bad-ip-markup": {
     "expect": "fail",
+    "format": "zip",
     "why": "markup smuggled as an IP"
   },
   "bad-count": {
     "expect": "fail",
+    "format": "zip",
     "why": "count 2^53"
   },
   "negative-count": {
     "expect": "fail",
+    "format": "zip",
     "why": "count -1"
   },
   "bad-disposition": {
     "expect": "fail",
+    "format": "zip",
     "why": "disposition outside the enum"
   },
   "bad-spf": {
     "expect": "fail",
+    "format": "zip",
     "why": "spf softfail is not pass/fail"
   },
   "partial": {
     "expect": "fail",
+    "format": "zip",
     "why": "one bad record among good ones: no partial report"
+  },
+  "xml-valid": {
+    "expect": "render",
+    "rows": 1,
+    "format": "xml",
+    "why": "plain XML report"
+  },
+  "xml-syntax": {
+    "expect": "render",
+    "rows": 2,
+    "format": "xml",
+    "why": "plain XML with BOM, UTF-8 declaration, comment, CDATA and references"
+  },
+  "xml-boundary-depth": {
+    "expect": "render",
+    "rows": 1,
+    "format": "xml",
+    "why": "plain XML, depth exactly 32"
+  },
+  "xml-malformed": {
+    "expect": "fail",
+    "format": "xml",
+    "why": "plain XML, unclosed element"
+  },
+  "xml-entities": {
+    "expect": "fail",
+    "format": "xml",
+    "why": "plain XML, DTD with external entity"
+  },
+  "xml-encoding-latin1": {
+    "expect": "fail",
+    "format": "xml",
+    "why": "plain XML declaring ISO-8859-1"
+  },
+  "xml-invalid-utf8": {
+    "expect": "fail",
+    "format": "xml",
+    "why": "plain XML, bytes that are not UTF-8"
+  },
+  "xml-depth": {
+    "expect": "fail",
+    "format": "xml",
+    "why": "plain XML, depth 33"
+  },
+  "xml-wrong-root": {
+    "expect": "fail",
+    "format": "xml",
+    "why": "plain XML, root is not feedback"
+  },
+  "xml-partial": {
+    "expect": "fail",
+    "format": "xml",
+    "why": "plain XML, one bad record among good ones: no partial report"
   }
 }

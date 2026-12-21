@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="ISO-8859-1"?><feedback><record><row><source_ip>192.0.2.1</source_ip><count>42</count><policy_evaluated><disposition>reject</disposition><spf>pass</spf><dkim>fail</dkim></policy_evaluated></row></record></feedback>

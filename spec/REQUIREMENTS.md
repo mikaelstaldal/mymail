@@ -2008,9 +2008,12 @@ readers may see the read-only selection field. Registration, protocol and instal
 
 The repository maintains a first-party renderer, `dmarc` (“DMARC report”), in `renderers/dmarc/`. It is an ordinary
 registration under the same manifest, protocol and limits as any third-party renderer, needs no raw-message
-permission, and uses no third-party code. For a message with exactly one ZIP attachment holding exactly one `.xml`
-DMARC aggregate report, it shows one table row per record with source IP, message count, disposition and the
-policy-evaluated SPF and DKIM results. ZIP and XML parsing enforce the limits defined in the DMARC specification and
+permission, and uses no third-party code. For a message with exactly one report attachment — either a ZIP holding
+exactly one `.xml` DMARC aggregate report, or a plain XML report (by `.xml` name or `application/xml`/`text/xml`
+type) of at most 8 MiB — it shows one table row per record with source IP, message count, disposition and the
+policy-evaluated SPF and DKIM results. ZIP and XML candidates are counted together, so a ZIP beside a plain XML
+report is ambiguous and fails; an attachment with both ZIP and XML hints is treated as a ZIP. GZIP-compressed
+reports are not supported. ZIP and XML parsing enforce the limits defined in the DMARC specification and
 reject DTDs, encryption, ZIP64 and malformed or inconsistent data. Any limit, malformed input or missing
 or invalid required field fails the whole rendering and shows the original message; no partial report is shown.
 The full behaviour is specified in [the DMARC renderer specification](renderers/dmarc.md); its catalog entry and

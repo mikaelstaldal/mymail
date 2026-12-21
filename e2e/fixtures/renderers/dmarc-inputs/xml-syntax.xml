@@ -1,0 +1,3 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<!-- leading -->
+<feedback><report_metadata><org_name>A &amp; B</org_name><extra_contact_info><![CDATA[<script>alert(1)</script>]]></extra_contact_info></report_metadata><record><row><source_ip>2001:db8::1</source_ip><count>42</count><policy_evaluated><disposition>reject</disposition><spf>pass</spf><dkim>fail</dkim></policy_evaluated></row></record><record><row><source_ip>198.51.100.7</source_ip><count>0</count><policy_evaluated><disposition>none</disposition><spf>pass</spf><dkim>pass</dkim></policy_evaluated></row></record></feedback>

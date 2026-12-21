@@ -1,5 +1,9 @@
-// Generates e2e/fixtures/renderers/dmarc-inputs/*.zip, the hostile and
-// boundary attachments browser-renderers.spec.ts feeds to the DMARC renderer.
+// Generates e2e/fixtures/renderers/dmarc-inputs/*.zip and *.xml, the hostile
+// and boundary attachments browser-renderers.spec.ts feeds to the DMARC
+// renderer: ZIP archives, and plain XML reports (cases with `xml` instead of
+// `zip`). The 8 MiB plain-XML boundary is built by the spec at run time rather
+// than committed here, and the record limit is left to the Node tests (as a
+// plain file it would be 1.8 MB of fixture).
 //
 //   node e2e/fixtures/renderers/generate-dmarc-inputs.mjs
 //
@@ -135,7 +139,8 @@ const dirs = n => Array.from({ length: n }, (_, i) => ({ name: `d${i}/`, data: '
 
 // expect: 'render' with the number of report rows, or 'fail'.
 // Attachment-level cases (several attachments, sniffing) are in the spec;
-// every file here is offered as a single report.zip attachment.
+// every file here is offered as a single attachment: report.zip
+// (application/zip), or report.xml (application/xml) for `xml` cases.
 export const CASES = {
   // ---- accepted ------------------------------------------------------------
   'valid': { expect: 'render', rows: 1, why: 'deflate, one record', zip: () => zip([xml(VALID)]) },
@@ -258,18 +263,47 @@ export const CASES = {
     expect: 'fail', why: 'one bad record among good ones: no partial report',
     zip: () => zip([xml(report(row(), row('192.0.2.2', 'many')))]),
   },
+
+  // ---- plain XML attachments (no ZIP), same parser ---------------------------
+  'xml-valid': { expect: 'render', rows: 1, why: 'plain XML report', xml: () => VALID },
+  'xml-syntax': {
+    expect: 'render', rows: 2, why: 'plain XML with BOM, UTF-8 declaration, comment, CDATA and references',
+    xml: () => '\ufeff<?xml version="1.0" encoding="UTF-8"?>\n<!-- leading -->\n<feedback>' +
+      '<report_metadata><org_name>A &amp; B</org_name><extra_contact_info><![CDATA[<script>alert(1)</script>]]>' +
+      '</extra_contact_info></report_metadata>' + row('2001:db8::1') + row('198.51.100.7', '0', 'none', 'pass', 'pass') + '</feedback>\n',
+  },
+  'xml-boundary-depth': { expect: 'render', rows: 1, why: 'plain XML, depth exactly 32', xml: () => nested(31) },
+  'xml-malformed': { expect: 'fail', why: 'plain XML, unclosed element', xml: () => '<feedback><record></feedback>' },
+  'xml-entities': {
+    expect: 'fail', why: 'plain XML, DTD with external entity',
+    xml: () => '<!DOCTYPE feedback [<!ENTITY x SYSTEM "https://renderer.invalid/entity">]>' + VALID,
+  },
+  'xml-encoding-latin1': {
+    expect: 'fail', why: 'plain XML declaring ISO-8859-1', xml: () => '<?xml version="1.0" encoding="ISO-8859-1"?>' + VALID,
+  },
+  'xml-invalid-utf8': {
+    expect: 'fail', why: 'plain XML, bytes that are not UTF-8',
+    xml: () => Buffer.concat([Buffer.from('<feedback><x>'), Buffer.from([0xc3, 0x28]), Buffer.from(`</x>${row()}</feedback>`)]),
+  },
+  'xml-depth': { expect: 'fail', why: 'plain XML, depth 33', xml: () => nested(32) },
+  'xml-wrong-root': { expect: 'fail', why: 'plain XML, root is not feedback', xml: () => `<report>${row()}</report>` },
+  'xml-partial': {
+    expect: 'fail', why: 'plain XML, one bad record among good ones: no partial report',
+    xml: () => report(row(), row('192.0.2.2', 'many')),
+  },
 };
 
 export const DIR = join(dirname(fileURLToPath(import.meta.url)), 'dmarc-inputs');
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   mkdirSync(DIR, { recursive: true });
-  for (const f of readdirSync(DIR)) if (f.endsWith('.zip')) rmSync(join(DIR, f));
+  for (const f of readdirSync(DIR)) if (f.endsWith('.zip') || f.endsWith('.xml')) rmSync(join(DIR, f));
   const table = {};
   for (const [name, c] of Object.entries(CASES)) {
-    writeFileSync(join(DIR, `${name}.zip`), c.zip());
-    table[name] = { expect: c.expect, ...(c.rows ? { rows: c.rows } : {}), why: c.why };
+    const format = c.xml ? 'xml' : 'zip';
+    writeFileSync(join(DIR, `${name}.${format}`), c.xml ? c.xml() : c.zip());
+    table[name] = { expect: c.expect, ...(c.rows ? { rows: c.rows } : {}), format, why: c.why };
   }
   writeFileSync(join(DIR, 'cases.json'), JSON.stringify(table, null, 2) + '\n');
-  console.log(`wrote ${Object.keys(CASES).length} archives to ${DIR}`);
+  console.log(`wrote ${Object.keys(CASES).length} fixtures to ${DIR}`);
 }
