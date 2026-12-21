@@ -252,6 +252,66 @@
     "format": "zip",
     "why": "one bad record among good ones: no partial report"
   },
+  "auth-google": {
+    "expect": "render",
+    "rows": 2,
+    "format": "zip",
+    "why": "Google-shaped report with auth_results"
+  },
+  "gz-auth-google": {
+    "expect": "render",
+    "rows": 2,
+    "format": "gz",
+    "why": "GZIP, Google-shaped report with auth_results"
+  },
+  "xml-auth-google": {
+    "expect": "render",
+    "rows": 2,
+    "format": "xml",
+    "why": "plain XML, Google-shaped report with auth_results"
+  },
+  "xml-auth-mixed": {
+    "expect": "render",
+    "rows": 2,
+    "format": "xml",
+    "why": "several DKIM and SPF entries, raw differs from policy, legacy fields, absent auth_results"
+  },
+  "auth-max": {
+    "expect": "render",
+    "rows": 1,
+    "format": "zip",
+    "why": "exactly 64 auth_results entries in a record"
+  },
+  "auth-excess": {
+    "expect": "fail",
+    "format": "zip",
+    "error": "more than 64 auth_results entries",
+    "why": "65 auth_results entries in a record"
+  },
+  "auth-duplicate-domain": {
+    "expect": "fail",
+    "format": "zip",
+    "error": "dkim 1 has more than one domain",
+    "why": "a DKIM result with two domains"
+  },
+  "auth-duplicate-auth-results": {
+    "expect": "fail",
+    "format": "zip",
+    "error": "more than one auth_results",
+    "why": "two auth_results in a record"
+  },
+  "gz-auth-bad-result": {
+    "expect": "fail",
+    "format": "gz",
+    "error": "spf 1 has an invalid result",
+    "why": "GZIP, SPF result outside the enum: no partial report"
+  },
+  "xml-auth-markup": {
+    "expect": "fail",
+    "format": "xml",
+    "error": "must contain only text",
+    "why": "plain XML, an element inside a DKIM domain"
+  },
   "xml-valid": {
     "expect": "render",
     "rows": 1,

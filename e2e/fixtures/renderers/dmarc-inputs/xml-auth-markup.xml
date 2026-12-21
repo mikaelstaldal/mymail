@@ -1,0 +1,1 @@
+<feedback><record><row><source_ip>192.0.2.1</source_ip><count>1</count><policy_evaluated><disposition>none</disposition><spf>pass</spf><dkim>pass</dkim></policy_evaluated></row><auth_results><dkim><domain><b>a.example</b></domain><result>pass</result></dkim></auth_results></record></feedback>

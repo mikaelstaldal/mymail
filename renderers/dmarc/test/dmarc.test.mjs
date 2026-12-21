@@ -418,8 +418,9 @@ test('parses a report with the accepted XML features', async () => {
     '</d:feedback>\n<!-- trailing -->\n';
   const records = await DmarcReport.parseReport(enc(xml));
   assert.deepEqual(records, [
-    { sourceIp: '2001:DB8::1', count: 12n, disposition: 'quarantine', spf: 'fail', dkim: 'pass' },
-    { sourceIp: '0.0.0.0', count: 9007199254740991n, disposition: 'reject', spf: 'pass', dkim: 'fail' },
+    { sourceIp: '2001:DB8::1', count: 12n, disposition: 'quarantine', spf: 'fail', dkim: 'pass', auth: null },
+    { sourceIp: '0.0.0.0', count: 9007199254740991n, disposition: 'reject', spf: 'pass', dkim: 'fail',
+      auth: { dkim: [], spf: [{ domain: 'example.com', result: 'pass' }] } },
   ]);
 });
 
@@ -519,8 +520,8 @@ test('renderMessage shows one row per record, as text', async () => {
   }, root, { log: (level, text) => logs.push([level, text]) });
   const rows = root.findAll('tbody')[0].findAll('tr');
   assert.deepEqual(rows.map((tr) => tr.children.map((td) => td.textContent)), [
-    ['192.0.2.1', '2', 'none', 'pass', 'fail'],
-    ['2001:db8::5', '5', 'reject', 'fail', 'fail'],
+    ['192.0.2.1', '2', 'none', 'pass', 'fail', '\u2014', 'pass example.com'],
+    ['2001:db8::5', '5', 'reject', 'fail', 'fail', '\u2014', 'pass example.com'],
   ]);
   assert.match(root.textContent, /2 records, 7 messages/);
   assert.deepEqual(logs, [['info', 'Rendered 2 DMARC record(s)']]);
@@ -536,7 +537,7 @@ test('renderMessage renders a plain XML attachment like a zipped one', async () 
     attachments: [other, xmlAttachment(xml, { filename: 'example.com!example.org!1!2.xml', content_type: 'text/xml; charset="utf-8"' })],
   }, root, { log: (level, text) => logs.push([level, text]) });
   const rows = root.findAll('tbody')[0].findAll('tr');
-  assert.deepEqual(rows.map((tr) => tr.children.map((td) => td.textContent)), [['198.51.100.7', '4', 'quarantine', 'pass', 'fail']]);
+  assert.deepEqual(rows.map((tr) => tr.children.map((td) => td.textContent)), [['198.51.100.7', '4', 'quarantine', 'pass', 'fail', '\u2014', 'pass example.com']]);
   assert.deepEqual(logs, [['info', 'Rendered 1 DMARC record(s)']]);
 });
 
@@ -818,6 +819,233 @@ test('renderMessage renders a GZIP attachment like a zipped or plain one', async
     attachments: [other, gzAttachment(gz(xml, { name: 'report.xml', hcrc: true }), { filename: 'google.com!example.org!1!2.xml.gz' })],
   }, root, { log: (level, text) => logs.push([level, text]) });
   const rows = root.findAll('tbody')[0].findAll('tr');
-  assert.deepEqual(rows.map((tr) => tr.children.map((td) => td.textContent)), [['203.0.113.9', '11', 'reject', 'fail', 'fail']]);
+  assert.deepEqual(rows.map((tr) => tr.children.map((td) => td.textContent)), [['203.0.113.9', '11', 'reject', 'fail', 'fail', '\u2014', 'pass example.com']]);
   assert.deepEqual(logs, [['info', 'Rendered 1 DMARC record(s)']]);
+});
+
+// ---- record/auth_results -------------------------------------------------
+
+// The shape of a Google aggregate report (RFC 9990 namespace, one dkim and one
+// spf entry per record), with the values of a real one.
+const googleRecord = (ip) => `<record><row><source_ip>${ip}</source_ip><count>1</count><policy_evaluated>` +
+  '<disposition>none</disposition><dkim>pass</dkim><spf>pass</spf></policy_evaluated></row>' +
+  '<identifiers><header_from>staldal.nu</header_from></identifiers><auth_results>' +
+  '<dkim><domain>staldal.nu</domain><result>pass</result><selector>mail2026</selector></dkim>' +
+  '<spf><domain>staldal.nu</domain><result>pass</result></spf></auth_results></record>';
+const googleReport = '<?xml version="1.0" encoding="UTF-8" ?>\n<feedback xmlns="urn:ietf:params:xml:ns:dmarc-2.0">' +
+  '<version>1.0</version><report_metadata><org_name>google.com</org_name><email>noreply-dmarc-support@google.com</email>' +
+  '<report_id>1234567890</report_id><date_range><begin>1766275200</begin><end>1766361599</end></date_range>' +
+  '</report_metadata><policy_published><domain>staldal.nu</domain><adkim>r</adkim><aspf>r</aspf><p>none</p>' +
+  '<sp>none</sp><pct>100</pct><np>none</np></policy_published>' +
+  googleRecord('46.246.30.165') + googleRecord('2a00:1a28:1410:5::11d3') + '</feedback>\n';
+
+const GOOGLE_AUTH = { dkim: [{ domain: 'staldal.nu', result: 'pass', selector: 'mail2026' }], spf: [{ domain: 'staldal.nu', result: 'pass' }] };
+
+// authRecord is a record whose auth_results body is `auth` (null: no auth_results).
+const authRecord = (auth, { spf = 'pass', dkim = 'pass' } = {}) =>
+  '<record><row><source_ip>192.0.2.1</source_ip><count>1</count><policy_evaluated><disposition>none</disposition>' +
+  `<dkim>${dkim}</dkim><spf>${spf}</spf></policy_evaluated></row>` +
+  (auth === null ? '' : `<auth_results>${auth}</auth_results>`) + '</record>';
+const dkimEntry = (domain = 'example.com', result = 'pass', more = '') => `<dkim><domain>${domain}</domain><result>${result}</result>${more}</dkim>`;
+const spfEntry = (domain = 'example.com', result = 'pass', more = '') => `<spf><domain>${domain}</domain><result>${result}</result>${more}</spf>`;
+const authOf = async (...records) => (await DmarcReport.parseReport(enc(report(records)))).map((r) => r.auth);
+
+async function renderCells(attachment) {
+  const root = new FakeNode('div');
+  await window.renderMessage({ metadata: {}, body_text: null, body_html: null, attachments: [other, attachment] },
+    root, { log() {} });
+  return { root, cells: root.findAll('tbody')[0].findAll('tr').map((tr) => tr.children.map((td) => td.textContent)) };
+}
+
+test('auth_results: the Google sample parses to raw DKIM and SPF results per record', async () => {
+  const records = await DmarcReport.parseReport(enc(googleReport));
+  assert.deepEqual(records, [
+    { sourceIp: '46.246.30.165', count: 1n, disposition: 'none', spf: 'pass', dkim: 'pass', auth: GOOGLE_AUTH },
+    { sourceIp: '2a00:1a28:1410:5::11d3', count: 1n, disposition: 'none', spf: 'pass', dkim: 'pass', auth: GOOGLE_AUTH },
+  ]);
+});
+
+test('auth_results: the Google sample renders identically from ZIP, GZIP and plain XML', async () => {
+  const expected = [
+    ['46.246.30.165', '1', 'none', 'pass', 'pass', 'pass staldal.nu selector mail2026', 'pass staldal.nu'],
+    ['2a00:1a28:1410:5::11d3', '1', 'none', 'pass', 'pass', 'pass staldal.nu selector mail2026', 'pass staldal.nu'],
+  ];
+  for (const attachment of [
+    zipAttachment(zip([{ name: 'google.com!staldal.nu!1766275200!1766361599.xml', data: googleReport }])),
+    gzAttachment(gz(googleReport)),
+    xmlAttachment(googleReport),
+  ]) {
+    const { root, cells } = await renderCells(attachment);
+    assert.deepEqual(cells, expected, attachment.filename);
+    const heads = root.findAll('th').map((th) => th.textContent);
+    assert.deepEqual(heads, ['Source IP', 'Messages', 'Disposition', 'Policy SPF', 'Policy DKIM', 'DKIM authentication', 'SPF authentication']);
+    // The page says the raw results are as reported, not a verification of this message.
+    assert.match(root.textContent, /not verified here, and say nothing about this message/);
+  }
+});
+
+test('auth_results: absent, empty, or with only one kind', async () => {
+  assert.deepEqual(await authOf(
+    authRecord(null),
+    authRecord(''),
+    authRecord(dkimEntry('d.example', 'pass', '<selector>s1</selector>')),
+    authRecord(spfEntry('s.example', 'pass', '<scope>mfrom</scope>')),
+  ), [
+    null,
+    { dkim: [], spf: [] },
+    { dkim: [{ domain: 'd.example', result: 'pass', selector: 's1' }], spf: [] },
+    { dkim: [], spf: [{ domain: 's.example', result: 'pass', scope: 'mfrom' }] },
+  ]);
+  const xml = report([authRecord(null), authRecord('<!-- nothing -->')]);
+  const { cells } = await renderCells(xmlAttachment(xml));
+  assert.deepEqual(cells.map((c) => c.slice(5)), [['\u2014', '\u2014'], ['\u2014', '\u2014']]);
+});
+
+test('auth_results: several entries keep report order, and raw results may differ from policy results', async () => {
+  const auth = dkimEntry('signer.example', 'fail', '<selector>old</selector><human_result>body hash did not verify</human_result>') +
+    spfEntry('bounce.example', 'softfail', '<scope>mfrom</scope>') +
+    dkimEntry('example.com', 'pass', '<selector>new</selector>') +
+    // Legacy RFC 7489: several spf entries, a helo scope, no selector.
+    spfEntry('mx.example', 'neutral', '<scope>helo</scope>') +
+    dkimEntry('legacy.example', 'temperror');
+  assert.deepEqual(await authOf(authRecord(auth, { spf: 'fail', dkim: 'pass' })), [{
+    dkim: [
+      { domain: 'signer.example', result: 'fail', selector: 'old', humanResult: 'body hash did not verify' },
+      { domain: 'example.com', result: 'pass', selector: 'new' },
+      { domain: 'legacy.example', result: 'temperror' },
+    ],
+    spf: [
+      { domain: 'bounce.example', result: 'softfail', scope: 'mfrom' },
+      { domain: 'mx.example', result: 'neutral', scope: 'helo' },
+    ],
+  }]);
+  const { root, cells } = await renderCells(xmlAttachment(report([authRecord(auth, { spf: 'fail', dkim: 'pass' })])));
+  assert.deepEqual(cells, [['192.0.2.1', '1', 'none', 'fail', 'pass',
+    'fail signer.example selector old (body hash did not verify)pass example.com selector newtemperror legacy.example',
+    'softfail bounce.example scope mfromneutral mx.example scope helo']]);
+  const lines = root.findAll('td').slice(5).map((td) => td.findAll('div').map((d) => d.textContent));
+  assert.deepEqual(lines, [
+    ['fail signer.example selector old (body hash did not verify)', 'pass example.com selector new', 'temperror legacy.example'],
+    ['softfail bounce.example scope mfrom', 'neutral mx.example scope helo'],
+  ]);
+  // Failing raw results are marked like failing policy results.
+  assert.deepEqual(root.findAll('span').filter((e) => e.className === 'fail').map((e) => e.textContent), ['fail', 'temperror', 'softfail']);
+});
+
+test('auth_results: every RFC 9990 and RFC 7489 result value, any field order, surrounding whitespace', async () => {
+  const dkim = ['none', 'pass', 'fail', 'policy', 'neutral', 'temperror', 'permerror'];
+  const spf = ['none', 'pass', 'fail', 'softfail', 'policy', 'neutral', 'temperror', 'permerror'];
+  const auth = dkim.map((r) => `<dkim><result> ${r} </result><domain>\n d.example\n</domain></dkim>`).join('') +
+    spf.map((r) => `<spf><scope>mfrom</scope><result>${r}</result><domain>s.example</domain></spf>`).join('');
+  const [parsed] = await authOf(authRecord(auth));
+  assert.deepEqual(parsed.dkim.map((a) => a.result), dkim);
+  assert.deepEqual(parsed.spf.map((a) => a.result), spf);
+  assert.ok(parsed.dkim.every((a) => a.domain === 'd.example'));
+});
+
+test('auth_results: optional fields, empty values and ignored unknown children', async () => {
+  const auth =
+    // Empty selector and human_result are treated as absent; an empty domain is kept and labelled.
+    '<dkim><domain></domain><selector/><result>none</result><human_result> </human_result></dkim>' +
+    // RFC 9990 lang attribute, a CDATA section, references and an unknown child.
+    '<spf><domain>a&amp;b.example</domain><result>pass</result><human_result lang="en"><![CDATA[<b>ok</b>]]> &amp; fine</human_result>' +
+    '<extension><x>ignored</x></extension></spf><unknown><dkim><domain>not.an.entry</domain></dkim></unknown>';
+  assert.deepEqual(await authOf(authRecord(auth)), [{
+    dkim: [{ domain: '', result: 'none' }],
+    spf: [{ domain: 'a&b.example', result: 'pass', humanResult: '<b>ok</b> & fine' }],
+  }]);
+  const { root, cells } = await renderCells(xmlAttachment(report([authRecord(auth)])));
+  assert.deepEqual(cells[0].slice(5), ['none (empty domain)', 'pass a&b.example (<b>ok</b> & fine)']);
+  assert.equal(root.findAll('b').length, 0);
+  // auth_results is read only directly under record; elsewhere it is an unknown element.
+  const elsewhere = report([authRecord(null).replace('</row>', `<auth_results>${dkimEntry('x', 'bogus')}</auth_results></row>`)]);
+  assert.deepEqual((await DmarcReport.parseReport(enc(elsewhere))).map((r) => r.auth), [null]);
+});
+
+test('auth_results: values are inserted as text, never markup', async () => {
+  const hostile = '&lt;img src=x onerror=alert(1)&gt;';
+  const auth = dkimEntry(hostile, 'pass', `<selector>${hostile}</selector><human_result>${hostile}</human_result>`) +
+    spfEntry(`<![CDATA[<script>alert(2)</script>]]>`, 'fail');
+  const { root, cells } = await renderCells(zipAttachment(zip([{ name: 'r.xml', data: report([authRecord(auth)]) }])));
+  assert.deepEqual(cells[0].slice(5), [
+    'pass <img src=x onerror=alert(1)> selector <img src=x onerror=alert(1)> (<img src=x onerror=alert(1)>)',
+    'fail <script>alert(2)</script>',
+  ]);
+  assert.equal(root.findAll('img').length + root.findAll('script').length, 0);
+});
+
+test('auth_results: an inherited property name is an unknown element, not a field or value', async () => {
+  const auth = '<dkim><domain>d.example</domain><result>pass</result><constructor><x/></constructor><__proto__/></dkim>';
+  assert.equal((await authOf(authRecord(auth)))[0].dkim.length, 1);
+  await rejects(DmarcReport.parseReport(enc(report([authRecord(dkimEntry('d', 'constructor'))]))), /dkim 1 has an invalid result/);
+  await rejects(DmarcReport.parseReport(enc(report([authRecord(null).replace('<disposition>none', '<disposition>constructor')]))), /disposition/);
+  await rejects(DmarcReport.parseReport(enc(report([authRecord(null, { spf: 'toString' })]))), /SPF or DKIM/);
+  // An unknown record child named like an Object property is ignored, even with children.
+  assert.equal((await DmarcReport.parseReport(enc(report([authRecord(null).replace('</row>', '</row><toString><x/></toString>')])))).length, 1);
+});
+
+test('auth_results: at most 64 entries per record, DKIM and SPF combined', async () => {
+  assert.equal(DmarcReport.MAX_AUTH_RESULTS, 64);
+  const entries = (d, s) => dkimEntry().repeat(d) + spfEntry().repeat(s);
+  const [at] = await authOf(authRecord(entries(40, 24)));
+  assert.deepEqual([at.dkim.length, at.spf.length], [40, 24]);
+  // The cap is per record: every record may have 64.
+  assert.equal((await authOf(authRecord(entries(64, 0)), authRecord(entries(0, 64)))).length, 2);
+  for (const [d, s] of [[65, 0], [0, 65], [40, 25]]) {
+    await rejects(DmarcReport.parseReport(enc(report([authRecord(entries(d, s))]))), /record 1 has more than 64 auth_results entries/);
+  }
+});
+
+const badAuth = [
+  ['two auth_results', authRecord(dkimEntry()).replace('</record>', '<auth_results></auth_results></record>'), /record 1 has more than one auth_results/],
+  ['dkim without domain', authRecord('<dkim><result>pass</result></dkim>'), /dkim 1 has no domain/],
+  ['dkim without result', authRecord('<dkim><domain>d</domain></dkim>'), /dkim 1 has no result/],
+  ['spf without result', authRecord(spfEntry() + '<spf><domain>d</domain></spf>'), /spf 2 has no result/],
+  ['duplicate domain', authRecord(dkimEntry('a', 'pass', '<domain>b</domain>')), /dkim 1 has more than one domain/],
+  ['duplicate result', authRecord(spfEntry('a', 'pass', '<result>fail</result>')), /spf 1 has more than one result/],
+  ['duplicate selector', authRecord(dkimEntry('a', 'pass', '<selector>x</selector><selector>y</selector>')), /more than one selector/],
+  ['duplicate scope', authRecord(spfEntry('a', 'pass', '<scope>mfrom</scope><scope>mfrom</scope>')), /more than one scope/],
+  ['duplicate human_result', authRecord(dkimEntry('a', 'pass', '<human_result>x</human_result><human_result/>')), /more than one human_result/],
+  ['DKIM softfail', authRecord(dkimEntry('a', 'softfail')), /dkim 1 has an invalid result/],
+  ['SPF unknown result', authRecord(spfEntry('a', 'hardfail')), /spf 1 has an invalid result/],
+  ['result case', authRecord(dkimEntry('a', 'Pass')), /invalid result/],
+  ['empty result', authRecord(dkimEntry('a', '')), /invalid result/],
+  ['SPF scope', authRecord(spfEntry('a', 'pass', '<scope>pra</scope>')), /spf 1 has an invalid scope/],
+  ['empty SPF scope', authRecord(spfEntry('a', 'pass', '<scope/>')), /invalid scope/],
+  ['element in domain', authRecord(dkimEntry('<b>a</b>')), /must contain only text/],
+  ['element in human_result', authRecord(spfEntry('a', 'pass', '<human_result>x<i/></human_result>')), /must contain only text/],
+  ['domain too long', authRecord(dkimEntry('a'.repeat(256))), /domain longer than 255/],
+  ['selector too long', authRecord(dkimEntry('a', 'pass', `<selector>${'s'.repeat(256)}</selector>`)), /selector longer than 255/],
+  ['human_result too long', authRecord(spfEntry('a', 'pass', `<human_result>${'h'.repeat(1025)}</human_result>`)), /human_result longer than 1024/],
+];
+for (const [name, rec, pattern] of badAuth) {
+  test(`rejects auth_results: ${name}`, async () => {
+    await rejects(DmarcReport.parseReport(enc(report([rec]))), pattern);
+  });
+}
+
+test('auth_results: length caps count characters, at the boundary', async () => {
+  const astral = '\u{1F600}'; // two UTF-16 code units, one character
+  const [r] = await authOf(authRecord(dkimEntry('a'.repeat(255), 'pass',
+    `<selector>${astral.repeat(255)}</selector><human_result>${'h'.repeat(1024)}</human_result>`)));
+  assert.equal(r.dkim[0].selector.length, 510);
+});
+
+test('auth_results: one invalid entry fails the whole report, whatever the container, showing nothing', async () => {
+  const xml = report([googleRecord('192.0.2.1'), authRecord(dkimEntry('a', 'pass') + spfEntry('b', 'bogus'))]);
+  for (const attachment of [
+    zipAttachment(zip([{ name: 'r.xml', data: xml }])), gzAttachment(gz(xml)), xmlAttachment(xml),
+  ]) {
+    const root = new FakeNode('div');
+    await rejects(window.renderMessage({ metadata: {}, body_text: null, body_html: null, attachments: [attachment] },
+      root, { log() {} }), /record 2 auth_results spf 1 has an invalid result/);
+    assert.equal(root.children.length, 0);
+  }
+});
+
+test('auth_results shares the depth limit', async () => {
+  // feedback/record/auth_results/dkim is depth 4; 28 more levels reach 32.
+  const nest = (n) => '<x>'.repeat(n) + '</x>'.repeat(n);
+  await DmarcReport.parseReport(enc(report([authRecord(dkimEntry('a', 'pass', nest(28)))])));
+  await rejects(DmarcReport.parseReport(enc(report([authRecord(dkimEntry('a', 'pass', nest(29)))]))), /depth 32/);
 });

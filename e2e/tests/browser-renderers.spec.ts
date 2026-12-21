@@ -604,9 +604,9 @@ test.describe('DMARC renderer', () => {
     await expect(rows).toHaveCount(3);
     const cells = await rows.evaluateAll(trs => trs.map(tr => [...tr.querySelectorAll('td')].map(td => td.textContent)));
     expect(cells).toEqual([
-      ['2001:db8::1', '9007199254740991', 'quarantine', 'fail', 'pass'],
-      ['198.51.100.7', '0', 'none', 'pass', 'pass'],
-      ['::ffff:192.0.2.128', '7', 'reject', 'fail', 'fail'],
+      ['2001:db8::1', '9007199254740991', 'quarantine', 'fail', 'pass', '\u2014', '\u2014'],
+      ['198.51.100.7', '0', 'none', 'pass', 'pass', '\u2014', '\u2014'],
+      ['::ffff:192.0.2.128', '7', 'reject', 'fail', 'fail', '\u2014', '\u2014'],
     ]);
     // CDATA markup in an ignored element never became DOM or text.
     await expect(frame(page, DMARC).getByText('alert(1)')).toHaveCount(0);
@@ -650,6 +650,45 @@ test.describe('DMARC renderer', () => {
     await expect(failure(page)).toContainText('no DMARC report attachment (ZIP, GZIP or XML)');
   });
 
+  // ---- record/auth_results ----
+
+  const cellsOf = (page: Page) =>
+    dataRows(page).evaluateAll(trs => trs.map(tr => [...tr.querySelectorAll('td')].map(td => td.textContent)));
+  const GOOGLE_ROWS = [
+    ['46.246.30.165', '1', 'none', 'pass', 'pass', 'pass staldal.nu selector mail2026', 'pass staldal.nu'],
+    ['2a00:1a28:1410:5::11d3', '1', 'none', 'pass', 'pass', 'pass staldal.nu selector mail2026', 'pass staldal.nu'],
+  ];
+
+  for (const [format, attachment] of [
+    ['ZIP', report('auth-google')], ['GZIP', gzReport('gz-auth-google')], ['plain XML', xmlReport('xml-auth-google')],
+  ] as [string, Attachment][]) {
+    test(`Google-shaped ${format} report shows policy and raw authentication results, labelled apart`, async ({ page, request }) => {
+      await openDmarc(page, request, [attachment]);
+      await expect(dataRows(page)).toHaveCount(2);
+      expect(await cellsOf(page)).toEqual(GOOGLE_ROWS);
+      await expect(frame(page, DMARC).locator('th')).toHaveText([
+        'Source IP', 'Messages', 'Disposition', 'Policy SPF', 'Policy DKIM', 'DKIM authentication', 'SPF authentication',
+      ]);
+      await expect(frame(page, DMARC).getByText(/were not verified here, and say nothing about this message/)).toBeVisible();
+    });
+  }
+
+  test('several raw results per record keep report order, as text, beside a record without auth_results', async ({ page, request }) => {
+    await openDmarc(page, request, [xmlReport('xml-auth-mixed')]);
+    await expect(dataRows(page)).toHaveCount(2);
+    const lines = await dataRows(page).evaluateAll(trs => trs.map(tr =>
+      [...tr.querySelectorAll('td')].slice(3).map(td => td.querySelectorAll('div').length
+        ? [...td.querySelectorAll('div')].map(d => d.textContent) : td.textContent)));
+    expect(lines).toEqual([
+      ['fail', 'pass', [
+        'fail signer.example selector old (<img src=x onerror=alert(1)>)', 'pass example.com selector new', 'temperror legacy.example',
+      ], ['softfail bounce.example scope mfrom', 'permerror mx.example scope helo']],
+      ['pass', 'pass', '\u2014', '\u2014'],
+    ]);
+    // The human_result markup stayed text.
+    await expect(frame(page, DMARC).locator('img')).toHaveCount(0);
+  });
+
   // ---- plain XML attachments ----
 
   test('plain XML report shows the record fields, as text, beside an ignored attachment', async ({ page, request }) => {
@@ -661,8 +700,8 @@ test.describe('DMARC renderer', () => {
     await expect(rows).toHaveCount(2);
     const cells = await rows.evaluateAll(trs => trs.map(tr => [...tr.querySelectorAll('td')].map(td => td.textContent)));
     expect(cells).toEqual([
-      ['2001:db8::1', '42', 'reject', 'pass', 'fail'],
-      ['198.51.100.7', '0', 'none', 'pass', 'pass'],
+      ['2001:db8::1', '42', 'reject', 'pass', 'fail', '\u2014', '\u2014'],
+      ['198.51.100.7', '0', 'none', 'pass', 'pass', '\u2014', '\u2014'],
     ]);
     await expect(frame(page, DMARC).getByText('alert(1)')).toHaveCount(0);
     await expect(page.getByRole('link', { name: /^notes\.txt/ })).toBeVisible();
@@ -721,8 +760,8 @@ test.describe('DMARC renderer', () => {
     await expect(rows).toHaveCount(2);
     const cells = await rows.evaluateAll(trs => trs.map(tr => [...tr.querySelectorAll('td')].map(td => td.textContent)));
     expect(cells).toEqual([
-      ['192.0.2.1', '42', 'reject', 'pass', 'fail'],
-      ['2001:db8::2', '5', 'reject', 'pass', 'fail'],
+      ['192.0.2.1', '42', 'reject', 'pass', 'fail', '\u2014', '\u2014'],
+      ['2001:db8::2', '5', 'reject', 'pass', 'fail', '\u2014', '\u2014'],
     ]);
   });
 

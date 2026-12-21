@@ -2012,7 +2012,10 @@ permission, and uses no third-party code. For a message with exactly one report 
 (by `.xml` name or `application/xml`/`text/xml` type) of at most 8 MiB, a single-member GZIP-compressed report (by
 `.gz`/`.gzip` name, `application/gzip`/`application/x-gzip` type or GZIP signature) expanding to at most 8 MiB, as
 RFC 9990 specifies, or, for Google/Gmail compatibility, a ZIP holding exactly one `.xml` report — it shows one table
-row per record with source IP, message count, disposition and the policy-evaluated SPF and DKIM results. ZIP, GZIP
+row per record with source IP, message count, disposition and the policy-evaluated SPF and DKIM results, and, labelled
+apart from those, the record's optional raw DKIM and SPF authentication results (`auth_results`, in RFC 9990 or
+RFC 7489 form, at most 64 entries per record) exactly as reported. The renderer verifies nothing and states that those
+results do not describe the message being viewed. ZIP, GZIP
 and XML candidates are counted together, each attachment once, so two candidates of any kinds are ambiguous and
 fail. A ZIP or GZIP signature decides an attachment's kind over its name and type; otherwise ZIP hints beat GZIP
 hints, and any compressed hint beats an XML hint, so malformed compressed data is never read as XML. ZIP, GZIP and

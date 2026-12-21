@@ -7,7 +7,9 @@
 //
 // It finds exactly one report attachment — a ZIP holding exactly one XML file,
 // a single-member GZIP file, or a plain XML file — parses it as a DMARC
-// aggregate report and shows one table row per record.
+// aggregate report and shows one table row per record: the policy-evaluated
+// results and, when the record has auth_results, the raw DKIM and SPF results
+// the reporter recorded. Those are only displayed; nothing is verified.
 // Every value from the message is inserted as text, never as HTML. Any
 // failure — a limit, malformed data, a missing or invalid field — throws, so
 // the host falls back to the original view; nothing partial is shown.
@@ -31,6 +33,31 @@ var DmarcReport = (function () {
   };
   var DISPOSITIONS = { none: true, quarantine: true, reject: true };
   var RESULTS = { pass: true, fail: true };
+
+  // record/auth_results: the union of RFC 9990 and RFC 7489 (see dmarc.md).
+  // At most MAX_AUTH_RESULTS dkim and spf entries together per record.
+  var MAX_AUTH_RESULTS = 64;
+  var MAX_AUTH_NAME = 255; // domain and selector, in characters
+  var MAX_HUMAN_RESULT = 1024; // characters
+  var AUTH_FIELDS = {
+    dkim: { domain: true, selector: true, result: true, human_result: true },
+    spf: { domain: true, scope: true, result: true, human_result: true }
+  };
+  var AUTH_RESULTS = {
+    dkim: { none: true, pass: true, fail: true, policy: true, neutral: true, temperror: true, permerror: true },
+    spf: {
+      none: true, pass: true, fail: true, softfail: true, policy: true, neutral: true, temperror: true,
+      permerror: true
+    }
+  };
+  var SPF_SCOPES = { mfrom: true, helo: true };
+  // Raw results shown in the failure colour.
+  var AUTH_BAD = { fail: true, softfail: true, temperror: true, permerror: true };
+
+  // has avoids treating inherited names such as "constructor" as table entries.
+  function has(table, name) {
+    return Object.prototype.hasOwnProperty.call(table, name);
+  }
 
   function ReportError(message) {
     var e = new Error(message);
@@ -180,6 +207,55 @@ var DmarcReport = (function () {
     return groups.every(function (g) { return /^[0-9A-Fa-f]{1,4}$/.test(g); });
   }
 
+  function characters(s) {
+    var n = 0;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0xdc00 || c > 0xdfff) {
+        n++; // count a surrogate pair once
+      }
+    }
+    return n;
+  }
+
+  // validateAuth checks one dkim or spf entry of record/auth_results.
+  // fields holds the trimmed text of each child element that occurred.
+  function validateAuth(kind, fields, recordIndex, entryIndex) {
+    var where = 'Invalid report: record ' + (recordIndex + 1) + ' auth_results ' + kind + ' ' + (entryIndex + 1);
+    if (fields.domain === undefined) {
+      throw ReportError(where + ' has no domain');
+    }
+    if (fields.result === undefined) {
+      throw ReportError(where + ' has no result');
+    }
+    if (!has(AUTH_RESULTS[kind], fields.result)) {
+      throw ReportError(where + ' has an invalid result');
+    }
+    if (characters(fields.domain) > MAX_AUTH_NAME) {
+      throw ReportError(where + ' has a domain longer than ' + MAX_AUTH_NAME + ' characters');
+    }
+    var entry = { domain: fields.domain, result: fields.result };
+    if (kind === 'dkim' && fields.selector !== undefined && fields.selector !== '') {
+      if (characters(fields.selector) > MAX_AUTH_NAME) {
+        throw ReportError(where + ' has a selector longer than ' + MAX_AUTH_NAME + ' characters');
+      }
+      entry.selector = fields.selector;
+    }
+    if (kind === 'spf' && fields.scope !== undefined) {
+      if (!has(SPF_SCOPES, fields.scope)) {
+        throw ReportError(where + ' has an invalid scope');
+      }
+      entry.scope = fields.scope;
+    }
+    if (fields.human_result !== undefined && fields.human_result !== '') {
+      if (characters(fields.human_result) > MAX_HUMAN_RESULT) {
+        throw ReportError(where + ' has a human_result longer than ' + MAX_HUMAN_RESULT + ' characters');
+      }
+      entry.humanResult = fields.human_result;
+    }
+    return entry;
+  }
+
   function validateRecord(values, index) {
     var where = 'record ' + (index + 1);
     var keys = Object.keys(REQUIRED);
@@ -194,10 +270,10 @@ var DmarcReport = (function () {
     if (!/^[0-9]+$/.test(values.count) || BigInt(values.count) > MAX_COUNT) {
       throw ReportError('Invalid report: ' + where + ' has an invalid count');
     }
-    if (!DISPOSITIONS[values.disposition]) {
+    if (!has(DISPOSITIONS, values.disposition)) {
       throw ReportError('Invalid report: ' + where + ' has an invalid disposition');
     }
-    if (!RESULTS[values.spf] || !RESULTS[values.dkim]) {
+    if (!has(RESULTS, values.spf) || !has(RESULTS, values.dkim)) {
       throw ReportError('Invalid report: ' + where + ' has an invalid SPF or DKIM result');
     }
     return {
@@ -205,7 +281,9 @@ var DmarcReport = (function () {
       count: BigInt(values.count),
       disposition: values.disposition,
       spf: values.spf,
-      dkim: values.dkim
+      dkim: values.dkim,
+      // null: the record has no auth_results; otherwise the entries in report order.
+      auth: values.auth ? { dkim: values.auth.dkim, spf: values.auth.spf } : null
     };
   }
 
@@ -223,7 +301,8 @@ var DmarcReport = (function () {
     var path = [];
     var records = [];
     var current = null; // values of the record being read
-    var collecting = null; // {key, depth, text}
+    var collecting = null; // {key, path, depth, text, into}
+    var entry = null; // the auth_results dkim or spf entry being read: {kind, fields}
 
     await DmarcXml.parse(text, {
       start: function (name, attributes, depth) {
@@ -242,13 +321,30 @@ var DmarcReport = (function () {
           return;
         }
         if (current && path[1] === 'record') {
+          var where = 'Invalid report: record ' + (records.length + 1);
           var rel = path.slice(2).join('/');
-          var key = REQUIRED[rel];
+          var key = has(REQUIRED, rel) ? REQUIRED[rel] : undefined;
           if (key) {
             if (current[key] !== undefined) {
-              throw ReportError('Invalid report: record ' + (records.length + 1) + ' has more than one ' + rel);
+              throw ReportError(where + ' has more than one ' + rel);
             }
-            collecting = { key: key, path: rel, depth: depth, text: '' };
+            collecting = { key: key, path: rel, depth: depth, text: '', into: current };
+          } else if (depth === 3 && name === 'auth_results') {
+            if (current.auth) {
+              throw ReportError(where + ' has more than one auth_results');
+            }
+            current.auth = { dkim: [], spf: [] };
+          } else if (depth === 4 && path[2] === 'auth_results' && (name === 'dkim' || name === 'spf')) {
+            if (current.auth.dkim.length + current.auth.spf.length >= MAX_AUTH_RESULTS) {
+              throw ReportError(where + ' has more than ' + MAX_AUTH_RESULTS + ' auth_results entries');
+            }
+            entry = { kind: name, fields: Object.create(null) };
+          } else if (depth === 5 && entry && has(AUTH_FIELDS[entry.kind], name)) {
+            if (entry.fields[name] !== undefined) {
+              throw ReportError(where + ' auth_results ' + entry.kind + ' ' + (current.auth[entry.kind].length + 1) +
+                ' has more than one ' + name);
+            }
+            collecting = { key: name, path: rel, depth: depth, text: '', into: entry.fields };
           }
         }
       },
@@ -259,8 +355,13 @@ var DmarcReport = (function () {
       },
       end: function (name, depth) {
         if (collecting && collecting.depth === depth) {
-          current[collecting.key] = trimXmlSpace(collecting.text);
+          collecting.into[collecting.key] = trimXmlSpace(collecting.text);
           collecting = null;
+        }
+        if (entry && depth === 4) {
+          var list = current.auth[entry.kind];
+          list.push(validateAuth(entry.kind, entry.fields, records.length, list.length));
+          entry = null;
         }
         if (depth === 2 && name === 'record' && current) {
           records.push(validateRecord(current, records.length));
@@ -284,10 +385,17 @@ var DmarcReport = (function () {
     'p { margin: 0 0 12px; opacity: 0.8; }',
     'table { border-collapse: collapse; font-variant-numeric: tabular-nums; }',
     'th, td { text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid rgba(128,128,128,0.35); }',
+    'th, td { vertical-align: top; }',
     'td.n { text-align: right; }',
+    'td.auth div + div { margin-top: 2px; }',
+    '.muted, .human { opacity: 0.7; }',
     '.fail, .reject, .quarantine { color: #c62828; font-weight: 600; }',
     '@media (prefers-color-scheme: dark) { .fail, .reject, .quarantine { color: #ef9a9a; } }'
   ].join('\n');
+
+  var NOT_VERIFIED = 'Policy SPF and Policy DKIM are the DMARC-evaluated results. DKIM authentication and ' +
+    'SPF authentication are the raw results the reporting organization recorded for the messages it counted; ' +
+    'they are shown as reported, were not verified here, and say nothing about this message.';
 
   function el(name, text, className) {
     var e = document.createElement(name);
@@ -300,6 +408,36 @@ var DmarcReport = (function () {
     return e;
   }
 
+  // authCell lists one kind's raw results in report order, one line each:
+  // "pass staldal.nu selector mail2026" or "pass staldal.nu scope mfrom",
+  // then any human_result. No entries (or no auth_results) shows a dash.
+  function authCell(entries, kind) {
+    if (!entries || entries.length === 0) {
+      return el('td', '\u2014', 'muted');
+    }
+    var td = el('td', undefined, 'auth');
+    entries.forEach(function (a) {
+      var line = el('div');
+      line.appendChild(el('span', a.result, AUTH_BAD[a.result] ? 'fail' : undefined));
+      if (a.domain === '') {
+        line.appendChild(el('span', ' (empty domain)', 'muted'));
+      } else {
+        line.appendChild(el('span', ' ' + a.domain));
+      }
+      if (kind === 'dkim' && a.selector !== undefined) {
+        line.appendChild(el('span', ' selector ' + a.selector, 'muted'));
+      }
+      if (kind === 'spf' && a.scope !== undefined) {
+        line.appendChild(el('span', ' scope ' + a.scope, 'muted'));
+      }
+      if (a.humanResult !== undefined) {
+        line.appendChild(el('span', ' (' + a.humanResult + ')', 'human'));
+      }
+      td.appendChild(line);
+    });
+    return td;
+  }
+
   function show(records, root) {
     var style = document.createElement('style');
     style.textContent = STYLE;
@@ -310,11 +448,13 @@ var DmarcReport = (function () {
     root.appendChild(el('h1', 'DMARC aggregate report'));
     root.appendChild(el('p', records.length + (records.length === 1 ? ' record, ' : ' records, ') +
       total.toString() + (total === 1n ? ' message' : ' messages')));
+    root.appendChild(el('p', NOT_VERIFIED));
 
     var table = el('table');
     var head = el('thead');
     var hr = el('tr');
-    ['Source IP', 'Messages', 'Disposition', 'SPF', 'DKIM'].forEach(function (h) {
+    ['Source IP', 'Messages', 'Disposition', 'Policy SPF', 'Policy DKIM', 'DKIM authentication',
+      'SPF authentication'].forEach(function (h) {
       var th = el('th', h);
       th.scope = 'col';
       hr.appendChild(th);
@@ -329,6 +469,8 @@ var DmarcReport = (function () {
       tr.appendChild(el('td', r.disposition, r.disposition));
       tr.appendChild(el('td', r.spf, r.spf));
       tr.appendChild(el('td', r.dkim, r.dkim));
+      tr.appendChild(authCell(r.auth && r.auth.dkim, 'dkim'));
+      tr.appendChild(authCell(r.auth && r.auth.spf, 'spf'));
       body.appendChild(tr);
     });
     table.appendChild(body);
@@ -348,6 +490,7 @@ var DmarcReport = (function () {
     MAX_RECORDS: MAX_RECORDS,
     MAX_DEPTH: MAX_DEPTH,
     MAX_REPORT_BYTES: MAX_REPORT_BYTES,
+    MAX_AUTH_RESULTS: MAX_AUTH_RESULTS,
     isZipCandidate: isZipCandidate,
     isGzipCandidate: isGzipCandidate,
     isXmlCandidate: isXmlCandidate,

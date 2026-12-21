@@ -42,6 +42,32 @@ function padded(size) {
   return `<feedback><!--${'x'.repeat(size - shell)}-->${row()}</feedback>`;
 }
 
+// record/auth_results. googleRow has the shape and values of a real Google
+// report record: policy and raw DKIM and SPF all pass, DKIM with a selector.
+export const googleRow = ip =>
+  `<record><row><source_ip>${ip}</source_ip><count>1</count><policy_evaluated><disposition>none</disposition>` +
+  '<dkim>pass</dkim><spf>pass</spf></policy_evaluated></row><identifiers><header_from>staldal.nu</header_from>' +
+  '</identifiers><auth_results><dkim><domain>staldal.nu</domain><result>pass</result><selector>mail2026</selector>' +
+  '</dkim><spf><domain>staldal.nu</domain><result>pass</result></spf></auth_results></record>';
+export const GOOGLE = '<?xml version="1.0" encoding="UTF-8" ?>\n<feedback xmlns="urn:ietf:params:xml:ns:dmarc-2.0">' +
+  '<version>1.0</version><report_metadata><org_name>google.com</org_name><report_id>1234567890</report_id>' +
+  '</report_metadata><policy_published><domain>staldal.nu</domain><p>none</p></policy_published>' +
+  googleRow('46.246.30.165') + googleRow('2a00:1a28:1410:5::11d3') + '</feedback>\n';
+const authRow = auth => row('192.0.2.1', '1', 'none', 'pass', 'pass').replace('</record>', `<auth_results>${auth}</auth_results></record>`);
+const dkimAuth = (domain, result, more = '') => `<dkim><domain>${domain}</domain><result>${result}</result>${more}</dkim>`;
+const spfAuth = (domain, result, more = '') => `<spf><domain>${domain}</domain><result>${result}</result>${more}</spf>`;
+// Several entries of each kind, raw results that differ from the policy
+// results, RFC 7489 legacy fields, and markup that must stay text.
+export const AUTH_MIXED = report(
+  row('198.51.100.7', '3', 'quarantine', 'fail', 'pass').replace('</record>', '<auth_results>' +
+    dkimAuth('signer.example', 'fail', '<selector>old</selector><human_result>&lt;img src=x onerror=alert(1)&gt;</human_result>') +
+    spfAuth('bounce.example', 'softfail', '<scope>mfrom</scope>') +
+    dkimAuth('example.com', 'pass', '<selector>new</selector>') +
+    spfAuth('mx.example', 'permerror', '<scope>helo</scope>') +
+    dkimAuth('legacy.example', 'temperror') + '</auth_results></record>'),
+  row('192.0.2.9', '1', 'none', 'pass', 'pass'));
+const authEntries = n => dkimAuth('example.com', 'pass', '<selector>s</selector>').repeat(n - 1) + spfAuth('example.com', 'pass');
+
 const records = n => report(...Array.from({ length: n }, (_, i) => row(`192.0.${i >> 8 & 255}.${i & 255}`, String(i))));
 
 /**
@@ -297,6 +323,36 @@ export const CASES = {
   'partial': {
     expect: 'fail', why: 'one bad record among good ones: no partial report',
     zip: () => zip([xml(report(row(), row('192.0.2.2', 'many')))]),
+  },
+
+  // ---- record/auth_results, in every container -------------------------------
+  'auth-google': { expect: 'render', rows: 2, why: 'Google-shaped report with auth_results', zip: () => zip([xml(GOOGLE)]) },
+  'gz-auth-google': { expect: 'render', rows: 2, why: 'GZIP, Google-shaped report with auth_results', gz: () => gzip(GOOGLE) },
+  'xml-auth-google': { expect: 'render', rows: 2, why: 'plain XML, Google-shaped report with auth_results', xml: () => GOOGLE },
+  'xml-auth-mixed': {
+    expect: 'render', rows: 2, why: 'several DKIM and SPF entries, raw differs from policy, legacy fields, absent auth_results',
+    xml: () => AUTH_MIXED,
+  },
+  'auth-max': { expect: 'render', rows: 1, why: 'exactly 64 auth_results entries in a record', zip: () => zip([xml(report(authRow(authEntries(64))))]) },
+  'auth-excess': {
+    expect: 'fail', error: 'more than 64 auth_results entries', why: '65 auth_results entries in a record',
+    zip: () => zip([xml(report(authRow(authEntries(65))))]),
+  },
+  'auth-duplicate-domain': {
+    expect: 'fail', error: 'dkim 1 has more than one domain', why: 'a DKIM result with two domains',
+    zip: () => zip([xml(report(authRow(dkimAuth('a.example', 'pass', '<domain>b.example</domain>'))))]),
+  },
+  'auth-duplicate-auth-results': {
+    expect: 'fail', error: 'more than one auth_results', why: 'two auth_results in a record',
+    zip: () => zip([xml(report(authRow(spfAuth('a.example', 'pass')).replace('</record>', '<auth_results/></record>')))]),
+  },
+  'gz-auth-bad-result': {
+    expect: 'fail', error: 'spf 1 has an invalid result', why: 'GZIP, SPF result outside the enum: no partial report',
+    gz: () => gzip(report(googleRow('192.0.2.1'), authRow(spfAuth('a.example', 'hardfail')))),
+  },
+  'xml-auth-markup': {
+    expect: 'fail', error: 'must contain only text', why: 'plain XML, an element inside a DKIM domain',
+    xml: () => report(authRow(dkimAuth('<b>a.example</b>', 'pass'))),
   },
 
   // ---- plain XML attachments (no ZIP), same parser ---------------------------
