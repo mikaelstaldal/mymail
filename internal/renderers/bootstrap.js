@@ -2,7 +2,7 @@
 //
 // Inlined by the server as the first script of every renderer frame
 // (internal/renderers), before the renderer's own scripts. It is the frame
-// half of the protocol in spec/features/browser-renderers.md; the parent half
+// half of the protocol in spec/browser-renderers.md; the parent half
 // lives in the web UI. Everything the frame sends is untrusted by the parent
 // regardless of what this script does, because renderer code runs in the same
 // realm and can interfere with it. This script defends against accidents and

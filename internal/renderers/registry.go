@@ -4,7 +4,7 @@
 // The registry is read, validated and snapshotted once, at startup: every
 // executable byte is read into memory then, and the frames served until the
 // process exits are built from that snapshot alone. See
-// spec/features/browser-renderers.md.
+// spec/browser-renderers.md.
 package renderers
 
 import (

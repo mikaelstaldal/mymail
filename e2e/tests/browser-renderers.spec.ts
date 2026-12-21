@@ -1,4 +1,4 @@
-// Custom browser renderers — spec/features/browser-renderers.md.
+// Custom browser renderers — spec/browser-renderers.md.
 //
 // The registry is real: test-e2e.sh copies examples/renderers/dmarc and
 // fixtures/renderers/hostile into a temporary -renderers directory, and the

@@ -1,5 +1,5 @@
 // The parent (host) half of the browser-renderer protocol, version 1
-// (spec/features/browser-renderers.md, spec/browser-renderers.md). The frame
+// (spec/browser-renderers.md). The frame
 // half is internal/renderers/bootstrap.js.
 //
 // Everything here that does not need a real <iframe> is plain logic, so it can

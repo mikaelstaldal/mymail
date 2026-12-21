@@ -1,7 +1,7 @@
 # Browser renderer registry
 
 This directory is a renderer registry: start the server with `-renderers examples/renderers` to install the
-renderers in it. The behaviour is specified in `spec/features/browser-renderers.md`; this file is the
+renderers in it. The behaviour is specified in `spec/browser-renderers.md`; this file is the
 administrator's reference for installing one.
 
 ## Registration

@@ -2191,7 +2191,7 @@ html, body {
 .attachment-risk { font-weight: 700; }
 .attachment-link[role="button"] { cursor: pointer; }
 
-/* Custom browser renderers (spec/features/browser-renderers.md). The frame has a
+/* Custom browser renderers (spec/browser-renderers.md). The frame has a
    fixed size: it fills the message pane's available height and scrolls internally;
    the protocol has no resize message. */
 .browser-renderer { flex: 1; min-height: 320px; display: flex; }

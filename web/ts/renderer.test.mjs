@@ -1,5 +1,5 @@
 // Covers util/renderer.ts — the host half of the browser-renderer protocol
-// (spec/features/browser-renderers.md): input acquisition and its exact byte
+// (spec/browser-renderers.md): input acquisition and its exact byte
 // accounting, the 30 s acquisition deadline, the protocol state machine with
 // its stale/duplicate/oversize rules, the execution deadline, navigation
 // teardown, the diagnostics budget, and the view-control, selector and filter
