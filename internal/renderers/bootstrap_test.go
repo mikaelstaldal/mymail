@@ -2,6 +2,7 @@ package renderers
 
 import (
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,8 +26,19 @@ func TestBootstrapProtocol(t *testing.T) {
 	runNodeTests(t, "testdata/bootstrap.test.mjs")
 }
 
-// TestDMARCExample runs the shipped DMARC example's tests: ZIP and XML
-// limits, report validation and rendering.
-func TestDMARCExample(t *testing.T) {
-	runNodeTests(t, "../../examples/renderers/dmarc/test/dmarc.test.mjs")
+// TestFirstPartyRenderers discovers tests for every repository registration.
+// Requiring tests per manifest prevents a new renderer from silently escaping coverage.
+func TestFirstPartyRenderers(t *testing.T) {
+	manifests, err := filepath.Glob("../../renderers/*/manifest.json")
+	require.NoError(t, err)
+	require.NotEmpty(t, manifests)
+	for _, manifest := range manifests {
+		dir := filepath.Dir(manifest)
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			tests, err := filepath.Glob(filepath.Join(dir, "test", "*.test.mjs"))
+			require.NoError(t, err)
+			require.NotEmpty(t, tests, "every first-party renderer must supply Node tests")
+			runNodeTests(t, tests...)
+		})
+	}
 }

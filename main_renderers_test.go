@@ -18,11 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRendererFrameThroughServerMiddleware serves the shipped DMARC example
+// TestRendererFrameThroughServerMiddleware serves the first-party DMARC renderer
 // through the same authentication, CSRF and security-header stack as
 // runServer, and pins what the frame route must look like from outside.
 func TestRendererFrameThroughServerMiddleware(t *testing.T) {
-	registry, err := renderers.Load(filepath.Join("examples", "renderers"))
+	registry, err := renderers.Load("renderers")
 	require.NoError(t, err)
 	reg, ok := registry.Lookup("dmarc")
 	require.True(t, ok)
@@ -109,7 +109,7 @@ func mainCLI(t *testing.T, args ...string) (string, error) {
 }
 
 func TestRenderersFlagOnlyInServerMode(t *testing.T) {
-	registry := filepath.Join("examples", "renderers")
+	registry := "renderers"
 	dir := t.TempDir()
 	for name, args := range map[string][]string{
 		"lda":           {"-lda"},

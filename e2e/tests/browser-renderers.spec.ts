@@ -1,6 +1,6 @@
 // Custom browser renderers — spec/browser-renderers.md.
 //
-// The registry is real: test-e2e.sh copies examples/renderers/dmarc and
+// The registry is real: test-e2e.sh copies renderers/dmarc and
 // fixtures/renderers/hostile into a temporary -renderers directory, and the
 // frame documents come from the server. Messages selecting hostile behaviour
 // are delivered through -lda with subjects `renderer:<mode>` (see the hostile
@@ -530,7 +530,7 @@ test.describe('trusted UI around a failed renderer', () => {
   });
 });
 
-// ---- DMARC example --------------------------------------------------------
+// ---- DMARC renderer -------------------------------------------------------
 
 interface Attachment { file?: string; bytes?: string; filename: string; content_type: string }
 
@@ -560,7 +560,7 @@ async function expectReportRejected(page: Page) {
   await expect(page.getByText(ORIGINAL, { exact: true })).toBeVisible();
 }
 
-test.describe('DMARC example', () => {
+test.describe('DMARC renderer', () => {
   for (const [name, c] of Object.entries(dmarcCases as Record<string, { expect: string; rows?: number; why: string }>)) {
     test(`${name}: ${c.expect} — ${c.why}`, async ({ page, request }) => {
       await openDmarc(page, request, [report(name)]);

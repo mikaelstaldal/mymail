@@ -71,7 +71,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM PIPE
 
 cp -R e2e/fixtures/renderers/hostile "$RENDERERS_DIR/hostile"
-cp -R examples/renderers/dmarc "$RENDERERS_DIR/dmarc"
+cp -R renderers/dmarc "$RENDERERS_DIR/dmarc"
 
 if [ ! -x "$BINARY" ]; then
     echo "$BINARY not found or not executable — run ./build.sh first" >&2

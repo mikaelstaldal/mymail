@@ -1,5 +1,5 @@
 // Generates e2e/fixtures/renderers/dmarc-inputs/*.zip, the hostile and
-// boundary attachments browser-renderers.spec.ts feeds to the DMARC example.
+// boundary attachments browser-renderers.spec.ts feeds to the DMARC renderer.
 //
 //   node e2e/fixtures/renderers/generate-dmarc-inputs.mjs
 //

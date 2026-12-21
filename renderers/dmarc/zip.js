@@ -1,4 +1,4 @@
-// Bounded ZIP reader for the DMARC example renderer.
+// Bounded ZIP reader for the first-party DMARC renderer.
 //
 // A classic script: it defines one global, DmarcZip, and starts no work at
 // load. Message input is hostile, so every limit is enforced on what is

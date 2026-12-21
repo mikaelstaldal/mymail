@@ -1,6 +1,6 @@
-// Tests for the DMARC example renderer: the ZIP reader's limits and
+// Tests for the first-party DMARC renderer: the ZIP reader's limits and
 // validation, the XML subset, the report fields, and the rendered table.
-// Run with `node --test` (TestDMARCExample in internal/renderers runs it as
+// Run with `node --test` (TestDMARCRenderer in internal/renderers runs it as
 // part of `go test ./...`).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,7 +24,7 @@ function load() {
   const window = {};
   const document = { createElement: (t) => new FakeNode(t), head: new FakeNode('head') };
   const code = manifest.scripts.map((s) => fs.readFileSync(new URL(s, dir), 'utf8')).join('\n;\n');
-  // Test harness only: evaluates the example's own, checked-in scripts.
+  // Test harness only: evaluates the renderer's own, checked-in scripts.
   const api = new Function('window', 'document',
     code + '\nreturn { DmarcZip, DmarcXml, DmarcReport };')(window, document);
   return { ...api, window, document };

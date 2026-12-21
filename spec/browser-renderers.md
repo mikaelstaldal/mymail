@@ -1,8 +1,9 @@
 # Custom browser renderers
 
-Owner-installed JavaScript presents selected received messages in a custom view. For example, a DMARC renderer reads an
-attached ZIP/XML report and displays a table. MyMail supplies a generic presentation mechanism; it does not interpret
-reports itself. Rendering never rewrites original messages or performs unattended automation.
+Owner-installed JavaScript presents selected received messages in a custom view. For example, the
+[DMARC renderer](renderers/dmarc.md) reads an attached ZIP/XML report and displays a table. The host supplies a
+generic presentation mechanism and does not interpret reports itself; that is renderer code, whether first-party or
+third-party. Rendering never rewrites original messages or performs unattended automation.
 
 ## Installation
 
@@ -20,7 +21,7 @@ Create a registry directory containing one real subdirectory per registration, f
     render.js
 ```
 
-A manifest is a JSON object:
+An illustrative manifest is a JSON object (its revision is not a release reference):
 
 ```json
 {
@@ -33,7 +34,8 @@ A manifest is a JSON object:
 }
 ```
 
-`id` must match `^[a-z0-9][a-z0-9-]{0,63}$` and be unique in the registry. `name` must be nonempty. `revision` matches
+`id` must match `^[a-z0-9][a-z0-9-]{0,63}$` and be unique in the registry. `name` must be nonempty, at most 256 bytes,
+without control characters. `revision` matches
 `^[A-Za-z0-9._-]{1,64}$` and is neither `.` nor `..`: those two are URL dot-segments, which would make
 `/renderers/{id}/{revision}/frame.html` resolve elsewhere. Any other dot string, such as `...`, is valid. `protocol` is
 a positive integer; only 1 is executable. Other positive versions register as unavailable. `permissions.raw` defaults to
@@ -41,9 +43,10 @@ false; it is the only permission. `scripts` is a nonempty ordered list of relati
 files sharing one global scope. Module-only syntax (`import`/`export` declarations, `import.meta`, top-level `await`)
 stops startup; esbuild's parser decides, so those words in literals or comments are not affected. Dynamic `import()` is
 valid classic syntax and is accepted, but the CSP blocks the load it requests. Do not fetch dependencies. Duplicate JSON
-keys and unknown fields, including permission fields, are errors. Script paths are resolved through symlinks and must
+keys, unknown fields (including permission fields), null values and trailing data are errors. Script paths are resolved
+through symlinks and must
 identify regular files within the registration directory. Registry-root symlinks are rejected; ordinary files there are
-ignored.
+ignored. A registration's scripts may total at most 32 MiB.
 
 Start the normal server with `-renderers /opt/mymail/renderers` in addition to its usual arguments. Every other
 operating mode rejects this flag, including LDA and browser demo modes. Omitting it gives an empty registry. The server
@@ -53,8 +56,8 @@ release. Existing selections retain their identifier and use the installed revis
 selections, showing the original view instead. There is no separate enable switch. Retry in an already-open message
 refreshes the registry and input after a restart.
 
-The installable [DMARC example](#dmarc-example) is in `examples/renderers/dmarc/`; copy its entire directory into the
-registry.
+This repository's [first-party renderers](#first-party-renderers) install the same way: copy a renderer's entire
+directory from `renderers/` into the registry.
 
 ## Filters, messages and storage
 
@@ -186,6 +189,7 @@ MiB and KiB mean powers of 1024. Exactly 16 MiB input is permitted.
 | Total input | 16 MiB |
 | Frame creation through initial completion, including load and handshake | 10 seconds |
 | Serialized root HTML, including later interactions | 4 MiB, cooperative check |
+| One diagnostic string | 16 KiB UTF-8; longer error or log text is truncated |
 | Logs | 200 entries or 64 KiB UTF-8, whichever comes first; drop later logs |
 | One protocol message | 1 MiB; InputMessage is exempt and subject to total input limit |
 
@@ -204,7 +208,9 @@ by CSRF validation. Responses override the server’s default `X-Frame-Options: 
 `sandbox="allow-scripts"`, an opaque origin and no same-origin privilege. Its document inlines all code: the bootstrap
 and each renderer script, in order, each in its own `<script>` element. To embed a script, the server parses and
 reprints it with esbuild (dropping comments) and escapes the remaining `</script` and `<!--` sequences so that no source
-can end or alter its element; anything still unsafe is a startup error. The CSP restricts default sources to none,
+can end or alter its element; anything still unsafe is a startup error. The reprinting is observable:
+`Function.prototype.toString` returns the reprinted source, and a regular expression literal containing `</script` or
+`<!--` has `\x3C` in its `source` while matching exactly the same strings. The CSP restricts default sources to none,
 script execution to exactly those inline scripts by their SHA-256 hashes (no `'unsafe-eval'` and no `'unsafe-inline'`
 scripts), styles to inline, images to data/blob, workers to none, base URI and form actions to none, and ancestors to
 self. Renderer code must not loosen policy.
@@ -227,40 +233,18 @@ The repository's Playwright configuration targets Chromium only. Chromium is the
 configuration alone is not evidence that renderer tests have passed. No Firefox, WebKit/Safari, mobile browser, version
 range or cross-browser security guarantee is claimed here. Validate renderer and hostile-fixture tests on the intended
 browser before deployment. Required facilities include sandboxed iframes, CSP, MessageChannel, transferable
-ArrayBuffers, TextEncoder and MutationObserver; the DMARC example additionally requires
-`DecompressionStream('deflate-raw')`. Feature availability alone does not establish tested browser support.
+ArrayBuffers, TextEncoder and MutationObserver; a renderer's own specification lists anything more it requires,
+such as [DMARC](renderers/dmarc.md#registration)'s `DecompressionStream('deflate-raw')`. Feature availability alone
+does not establish tested browser support.
 
-## DMARC example
+## First-party renderers
 
-The installable example in `examples/renderers/dmarc/` is also used by end-to-end tests. It parses the ZIP container and
-the XML itself (inflating with `DecompressionStream`), with no new third-party code. It accepts exactly one ZIP
-attachment containing exactly one XML report file; other non-ZIP attachments may be ignored, but multiple ZIP
-attachments or multiple report files fail with an explanation. Limit archives to 16 entries (including directories), 8
-MiB actual expanded bytes across all entries, XML depth 32 and 10,000 report records. Bound decompression as bytes are
-produced, regardless of declared sizes. Accept only stored and deflate compression; reject encryption, ZIP64, multipart
-archives, unsafe paths, malformed headers, size or CRC mismatches and unsupported methods. Do not extract files to disk.
+This repository maintains renderers of its own in [`renderers/`](../renderers/), catalogued in its
+[README](../renderers/README.md). They are ordinary registrations: the same manifest, protocol, frame, limits and
+isolation apply, with no host-side special case, and a third-party registration can do anything they do. Each has its
+own specification of what it does with its input:
 
-Parse a bounded UTF-8 XML subset in JavaScript, without DOMParser or third-party code: allow the XML declaration,
-elements, quoted attributes, comments, CDATA and predefined/numeric character references; reject DTDs, entity
-declarations, other processing instructions, invalid nesting and invalid references. Require a `feedback` root and valid
-DMARC record fields; ignore unknown elements subject to the same depth and byte limits. Display one row per record with
-source IP, message count, disposition, and policy-evaluated SPF/DKIM results. Missing or invalid required fields cause
-fallback rather than silently showing a partial report. Render all report values as text.
-
-A ZIP candidate has a case-insensitive `.zip` filename suffix, MIME type `application/zip` or
-`application/x-zip-compressed`, or a ZIP local-header signature at byte zero. Count candidates before parsing; a
-candidate with malformed ZIP data fails rather than being ignored. Parse the central directory and cross-check local
-headers and expanded data; accept data descriptors (flag bit 3) and validate their values against the central directory.
-Reject conflicting or overlapping entry ranges. Accept a UTF-8 BOM, but reject any XML declaration naming an encoding
-other than UTF-8. Every non-directory entry must be the single XML report; directory entries carry no expanded data. The
-XML filename must end in `.xml`, case-insensitively.
-
-Required record paths under `feedback/record` are `row/source_ip`, `row/count`, `row/policy_evaluated/disposition`,
-`row/policy_evaluated/spf` and `row/policy_evaluated/dkim`. Require exactly one of each, allowing surrounding whitespace
-in scalar text. Source IP must be a valid IPv4 or IPv6 literal; count is a decimal integer from 0 through
-9007199254740991; disposition is `none`, `quarantine` or `reject`; SPF and DKIM are each `pass` or `fail`. Require at
-least one record; metadata and published-policy sections are optional and not displayed. Any exceeded parser limit,
-including record count, fails the entire rendering; do not truncate or display partial results.
+- [DMARC report](renderers/dmarc.md) — `renderers/dmarc/`, also used by the end-to-end tests.
 
 ## User experience
 
@@ -330,9 +314,9 @@ delivery and reapplication, and cover registration removal and revision changes.
 Frontend and browser tests cover exact input boundaries and missing-length responses, cancellation and deadlines,
 protocol spoofing and stale traffic, log/output limits, fallback and trusted-UI accessibility. Hostile fixtures test
 parent/API/resource access and self-navigation by both location assignment and links. Navigation tests assert teardown
-and document possible outgoing requests rather than claiming containment. DMARC tests exercise decompression, XML
-validation and parser boundaries without partial results.
+and document possible outgoing requests rather than claiming containment. Each first-party renderer's specification
+states its own tests; see [DMARC](renderers/dmarc.md#verification).
 
-Run `./build.sh && ./test-e2e.sh`. The E2E script builds a temporary registry from the DMARC example and
+Run `./build.sh && ./test-e2e.sh`. The E2E script builds a temporary registry from `renderers/dmarc/` and
 `e2e/fixtures/renderers/hostile/`, starts a fresh server with `-renderers`, and removes the registry on teardown. Keep
 the requirements, architecture, schema snapshot and generated API contracts consistent when behavior changes.

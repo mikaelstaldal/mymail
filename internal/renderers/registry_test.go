@@ -415,8 +415,8 @@ func TestRevisionChangeServesNewCode(t *testing.T) {
 	assert.Contains(t, string(body2), "var a = 2")
 }
 
-func TestLoadShippedExample(t *testing.T) {
-	r, err := Load(filepath.Join("..", "..", "examples", "renderers"))
+func TestLoadFirstPartyRenderers(t *testing.T) {
+	r, err := Load(filepath.Join("..", "..", "renderers"))
 	require.NoError(t, err)
 	reg, ok := r.Lookup("dmarc")
 	require.True(t, ok)

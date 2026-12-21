@@ -89,6 +89,7 @@ cmd/
   mcp/                   # mymail-mcp: stdio MCP server over the API-token routes
   token/                 # mymail-token: token login, creation and revocation
   lda/                   # mymail-lda: thin LDA client for the server's socket
+renderers/               # First-party browser renderers, sharing the third-party manifest/protocol
 web/ts/                  # TypeScript sources (compiled to web/static/)
   demo/                  # The demo backend (worker code — see "Demo mode")
   demo-sw.ts             # The demo service worker's entry point

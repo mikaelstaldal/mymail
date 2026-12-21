@@ -1,4 +1,4 @@
-// DMARC aggregate report renderer — the entry point of the example.
+// DMARC aggregate report renderer — its entry point.
 //
 // A classic script, run after zip.js and xml.js in the same global scope. It
 // defines window.renderMessage (renderer protocol version 1) and a helper

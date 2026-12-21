@@ -1,4 +1,4 @@
-// Bounded XML subset parser for the DMARC example renderer.
+// Bounded XML subset parser for the first-party DMARC renderer.
 //
 // A classic script: it defines one global, DmarcXml, and starts no work at
 // load. It does not use DOMParser and resolves nothing external: there is no

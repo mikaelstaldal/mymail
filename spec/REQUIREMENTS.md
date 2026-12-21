@@ -2003,3 +2003,15 @@ The browser demo has no installed renderers. It mirrors an empty registry and se
 this absence is an accepted demo divergence. API tokens and MCP gain no renderer operations; permitted message
 readers may see the read-only selection field. Registration, protocol and installation details are documented in
 [browser renderer administration](browser-renderers.md).
+
+### DMARC report renderer
+
+The repository maintains a first-party renderer, `dmarc` (“DMARC report”), in `renderers/dmarc/`. It is an ordinary
+registration under the same manifest, protocol and limits as any third-party renderer, needs no raw-message
+permission, and uses no third-party code. For a message with exactly one ZIP attachment holding exactly one `.xml`
+DMARC aggregate report, it shows one table row per record with source IP, message count, disposition and the
+policy-evaluated SPF and DKIM results. ZIP and XML parsing enforce the limits defined in the DMARC specification and
+reject DTDs, encryption, ZIP64 and malformed or inconsistent data. Any limit, malformed input or missing
+or invalid required field fails the whole rendering and shows the original message; no partial report is shown.
+The full behaviour is specified in [the DMARC renderer specification](renderers/dmarc.md); its catalog entry and
+contributor instructions for further first-party renderers are in `renderers/README.md`.
