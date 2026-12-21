@@ -7,6 +7,19 @@ contract in [browser-renderers.md](../browser-renderers.md). This document speci
 with its input. Install it with `-renderers renderers` from this checkout, or copy `renderers/dmarc/` into a registry
 that also contains any third-party renderers. It is not embedded or installed automatically.
 
+## Published report format
+
+The current aggregate-report specification is
+[RFC 9990: DMARC Aggregate Reporting](https://www.rfc-editor.org/rfc/rfc9990.html), published in May 2026.
+Its [Appendix A](https://www.rfc-editor.org/rfc/rfc9990.html#appendix-A) defines the XML schema, and
+[Appendix B](https://www.rfc-editor.org/rfc/rfc9990.html#appendix-B) contains a sample report. It obsoletes
+[RFC 7489](https://www.rfc-editor.org/rfc/rfc7489.html), whose
+[Section 7.2](https://www.rfc-editor.org/rfc/rfc7489.html#section-7.2) and
+[Appendix C](https://www.rfc-editor.org/rfc/rfc7489.html#appendix-C) describe the earlier aggregate-report format.
+
+This renderer implements the bounded ZIP/XML subset documented below, not full RFC or XML-schema validation.
+In particular, RFC 9990 specifies plain XML or GZIP attachments; this renderer currently accepts ZIP attachments only.
+
 ## Registration
 
 | Member | Value |
