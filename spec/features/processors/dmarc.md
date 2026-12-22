@@ -20,9 +20,8 @@ third-party processor lacks.
 | protocol | `1` |
 | command | `["mymail-processor-dmarc"]`, the binary built from `processors/dmarc/`, relative to the registration directory |
 | input permissions | attachments only; no bodies, no raw message |
-| revision | stamped by `build.sh` from the commit built (see [first-party processors](../server-processors.md#first-party-processors)) |
+| revision | maintained by hand in the committed `processor.json`, checked against `processor.sum` (see [first-party processors](../server-processors.md#first-party-processors)) |
 | destinations | `REPORTS`: a dedicated writable directory holding the report database, its path bound in the runner configuration |
-| network | none |
 
 It is written in Go and uses the standard library plus `modernc.org/sqlite`, which the repository already depends on,
 and optionally the shared protocol helper in `processors/internal/`. It does not import MyMail's `internal/` packages.
@@ -54,6 +53,11 @@ contract first.
 The renderer's input rules are the reference: when the two specifications diverge, the processor is brought into line,
 unless the difference is listed here.
 
+One difference is accepted: the renderer host refuses a message whose renderer input (metadata, bodies and attachments
+together) exceeds 16 MiB, while a server processor's input has no cap beyond the message limits delivery already
+enforces. A message with large bodies and a small report attachment can therefore import although it does not render.
+The 8 MiB expanded-byte ceiling and the other per-report limits above apply to both.
+
 ## Result classes
 
 | Situation | Result |
@@ -81,9 +85,10 @@ schema is documented with the implementation, and has at least:
   and DKIM results;
 - `auth_results`: the raw DKIM and SPF entries of each record, in report order.
 
-Each report is written in one transaction. Insertion keys on the report identity, so a retry of the same job, a
-reprocessing job and the same report received in another message all import it once. An existing report is neither
-compared nor overwritten: the first import wins.
+Concurrent attempts, when the deployment runs more than one, contend for this one database; a busy or locked database is
+the intended `temporary_failure` and is retried. Each report is written in one transaction. Insertion keys on the report
+identity, so a retry of the same job, a reprocessing job and the same report received in another message all import it
+once. An existing report is neither compared nor overwritten: the first import wins.
 
 ## Verification
 
