@@ -1,4 +1,5 @@
 # Custom server processors
+# Custom server processors
 
 Status: planned. The independent [browser renderer](../browser-renderers.md) feature is implemented; it is not a
 prerequisite for executing processors, but its conventions (catalog validation, filter action rules, bulk endpoints) are
@@ -191,7 +192,9 @@ message data:
 `result.json` is authoritative only when the process exits with status 0. Exiting non-zero is a crash (temporary).
 Exiting 0 without a valid `result.json` is a permanent failure with reason `invalid_result`, since a deterministic bug
 would otherwise burn every attempt. Standard output and standard error are captured as bounded logs, never parsed as
-results.
+results. The result is a file rather than standard output because libraries, interpreters and subprocesses write to
+standard output beyond the processor's control, and logs may echo hostile message content; a result must never be
+parseable from either, and truncating a log must never truncate a result.
 
 Define a versioned input manifest with job ID, attempt details, selected message metadata and attachment descriptors.
 Message metadata reuses the browser renderer `Metadata` shape without `warnings`: phishing warnings are computed at read
@@ -246,19 +249,33 @@ This repository ships the reference runner, `mymail-runner`, built from `cmd/run
 binaries, and specifies the runner protocol between it and MyMail here, as the renderer specification does for its frame
 protocol. It reads its configuration file (see "Registration") and the registry it names.
 
-The reference deployment runs it as an administrator-provisioned systemd service under a dedicated account, and is
-Linux-only (peer credentials already are). It launches each attempt as a transient systemd unit (`systemd-run`) with
-`DynamicUser=yes`, so the attempt runs under an ephemeral user ID that can read neither the runner's configuration nor
-another processor's destinations; with `PrivateNetwork=yes`, a read-only view of the file system in which only the
-registration directory, the input and the attempt's own scratch, output and destination directories are visible; and the
-unit's resource limits (`RuntimeMaxSec=`, `CPUQuota=`, `MemoryMax=`, `TasksMax=`, `LimitNOFILE=`), so stopping the unit
-ends the whole process tree. Destination directories are made writable to the dynamic user through a mechanism systemd
-maintains ownership for, such as `StateDirectory=` under a stable per-identifier user name. The runner's service is
-granted, through polkit, the right to start and stop these units and nothing broader. That service owns the narrowly
-scoped authority to launch sandboxed attempts. At start it verifies that the required isolation can be established and
-refuses to accept work otherwise. Validate this deployment before enabling the feature. Alternative runners must satisfy
-the same isolation checks and fail closed; the runner integration tests (see "Verification") are written so they can be
-pointed at one.
+The reference deployment is Linux-only (peer credentials already are) and needs no root privilege, polkit grant or
+capability. The runner is a systemd user service of a dedicated unprivileged account, distinct from MyMail's, whose user
+manager is started at boot by lingering (`loginctl enable-linger`). It launches each attempt as a transient unit of that
+same user manager (`systemd-run --user`), so the attempt runs under the runner's UID inside a user namespace of its own
+(`PrivateUsers=`, implied for user units; it requires unprivileged user namespaces), with:
+
+- `PrivateNetwork=yes`;
+- `PrivatePIDs=yes`, so the attempt can neither see nor signal the runner or other attempts, which share its UID (the
+  kernel's signal permission check compares UIDs and ignores user namespaces);
+- `NoNewPrivileges=yes`, `RestrictNamespaces=yes` and a system call filter;
+- a mount namespace in which only the registration directory and the input (read-only) and the attempt's own scratch,
+  output and destination directories (writable) are visible: not the runner's configuration, the other registrations,
+  or any other attempt's or processor's directories;
+- the unit's resource limits (`RuntimeMaxSec=`, `CPUQuota=`, `MemoryMax=`, `TasksMax=`, `LimitNOFILE=`), which need the
+  `cpu`, `memory` and `pids` cgroup controllers delegated to the user manager (the default for `user@.service`);
+  stopping the unit ends the whole process tree.
+
+A user manager cannot change UIDs, so `DynamicUser=` and `User=` are unavailable and every attempt shares the runner's
+UID. The mount namespace, not file ownership, therefore keeps an attempt away from the runner's configuration and from
+other processors' destinations, and destinations are plain directories of the runner's account bound in with
+`BindPaths=`. A sandbox escape yields the runner's unprivileged account and nothing more; in particular, it gives no
+access to MyMail's account, database or credentials. At start the runner verifies that the required isolation can be
+established (unprivileged user namespaces, controller delegation, and every property above accepted by the user manager)
+and refuses to accept work otherwise. Validate this deployment before enabling the feature. The reference target is
+Debian 13 (systemd 257, Linux 6.12), where namespaces, `PrivatePIDs=` in a user unit and controller delegation were
+confirmed by hand. Alternative runners must satisfy the same isolation checks and fail closed; the runner integration
+tests (see "Verification") are written so they can be pointed at one.
 
 MyMail connects to a private UNIX socket and the runner authenticates it by peer credentials: it accepts only the UID
 configured as MyMail's, and MyMail accepts only the runner's configured UID. MyMail cannot submit arbitrary unit
@@ -495,8 +512,10 @@ attempt, so `sidebar-footer.spec.ts` runs with the badge row present.
 
 Integration tests of the runner skip, naming the reason, when the required isolation cannot be established, as on a CI
 host without it; they are run by hand on the reference deployment before enabling the feature. They must verify
-filesystem/network restrictions, missing-sandbox refusal, peer-credential rejection, resource limits, process-tree
-termination, bounded output, input retention and cancellation, and recovery of attempts across a MyMail restart.
+filesystem/network restrictions (including that an attempt can read neither the runner's configuration nor another
+processor's destinations, and can neither see nor signal the runner or another attempt), missing-sandbox refusal,
+peer-credential rejection, resource limits actually enforced (not merely accepted), process-tree termination, bounded
+output, input retention and cancellation, and recovery of attempts across a MyMail restart.
 Exercise the protocol with a first-party Go processor and with a non-Go test processor (for example a shell script), so
 nothing comes to depend on the Go helper. Each first-party processor's specification states its own tests.
 
