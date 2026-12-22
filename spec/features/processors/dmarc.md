@@ -18,9 +18,10 @@ third-party processor lacks.
 | identifier | `dmarc` |
 | display name | `DMARC report import` |
 | protocol | `1` |
-| command | `["mymail-processor-dmarc"]`, the binary built from `processors/dmarc/` |
+| command | `["mymail-processor-dmarc"]`, the binary built from `processors/dmarc/`, relative to the registration directory |
 | input permissions | attachments only; no bodies, no raw message |
-| destinations | `REPORTS`: a dedicated writable directory holding the report database |
+| revision | stamped by `build.sh` from the commit built (see [first-party processors](../server-processors.md#first-party-processors)) |
+| destinations | `REPORTS`: a dedicated writable directory holding the report database, its path bound in the runner configuration |
 | network | none |
 
 It is written in Go and uses the standard library plus `modernc.org/sqlite`, which the repository already depends on,
@@ -60,12 +61,12 @@ unless the difference is listed here.
 | No candidate attachment | `skipped`, summary “no DMARC report attachment” |
 | Report imported | `succeeded`, summary “imported report `<report_id>` from `<org_name>`: N records” |
 | Report already imported (same identity) | `succeeded`, summary “report `<report_id>` from `<org_name>` already imported” |
-| More than one candidate, a limit exceeded, malformed or invalid input | `permanent_failure`, with the explanation the renderer would show |
+| More than one candidate, a limit exceeded, malformed or invalid input | `permanent_failure`, with a fixed explanation of the rule violated |
 | Report database busy, locked or temporarily unwritable | `temporary_failure` |
 | Report database schema newer than the processor understands | `permanent_failure` |
 
-It produces no artifacts. Summaries contain only validated report values and are bounded by the protocol's summary
-limit.
+It produces no artifacts. Summaries contain only fixed text and validated report values, never attachment names or other
+unvalidated message data, and are bounded by the protocol's summary limit.
 
 ## Report database
 
@@ -73,8 +74,9 @@ The processor creates and migrates `dmarc-reports.sqlite` in its `REPORTS` desti
 user_version` like MyMail's own database. MyMail never opens it; reading it is left to the administrator's tools. The
 schema is documented with the implementation, and has at least:
 
-- `reports`: one row per report, unique on (`org_name`, `report_id`), with the date range, the MyMail job ID and message
-  ID that first imported it, and the import time;
+- `reports`: one row per report, unique on (`org_name`, `report_id`), with the date range, the MyMail job ID, message
+  database ID and `Message-ID` header (from the input metadata) of the message that first imported it, and the import
+  time;
 - `records`: one row per record, referencing its report, with source IP, count, disposition and the policy-evaluated SPF
   and DKIM results;
 - `auth_results`: the raw DKIM and SPF entries of each record, in report order.
