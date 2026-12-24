@@ -1,5 +1,4 @@
 # Custom server processors
-# Custom server processors
 
 Status: planned. The independent [browser renderer](../browser-renderers.md) feature is implemented; it is not a
 prerequisite for executing processors, but its conventions (catalog validation, filter action rules, bulk endpoints) are
