@@ -122,6 +122,7 @@ mymail [flags]
 | `-basic-auth-file`  | _(none)_    | Path to htpasswd file; enables HTTP Basic Auth when set                     |
 | `-basic-auth-realm` | `mymail`    | Auth realm shown to browsers                                                |
 | `-sendmail`         | `sendmail`  | Path or name of the sendmail binary                                         |
+| `-trusted-proxy`    | _(none)_    | CIDR of a reverse proxy trusted for `X-Forwarded-For`; repeatable           |
 | `-demo-server`      | _(off)_     | Serve the web UI in demo mode: no database, no REST API (see below)         |
 
 Without Basic Auth, use a loopback bind address. Requests with an unrecognized Host are rejected, including requests
@@ -163,6 +164,13 @@ or `-token-stdin` overrides it.
 Settings → API Tokens lists existing tokens and their folder scope and expiry,
 and lets you revoke them after confirmation or approve a device login. Token
 creation uses the CLI commands below.
+
+The same page lists pending device logins — name, requested folders and lifetime,
+age, the address the server observed and the User-Agent the client sent — but not
+their codes: to approve one, enter the code shown in your own terminal. If logins
+are refused because too many are waiting, **Clear pending requests** cancels them
+(and removes remembered denials) after confirmation; their clients must start
+again. Approved logins and existing tokens are kept.
 
 `mymail-token` manages folder-scoped API tokens. Use `login` to obtain a token
 without giving the CLI your Basic-auth credentials:

@@ -1,6 +1,6 @@
 -- Application-owned DDL from a freshly migrated database; see AGENTS.md.
 -- This omits seed rows and is not a replacement for mymail -init.
-PRAGMA user_version = 16;
+PRAGMA user_version = 17;
 
 CREATE INDEX idx_attachments_message_id ON attachments(message_id);
 
@@ -68,6 +68,12 @@ CREATE TABLE contacts (
 		created_at TEXT    NOT NULL,
 		updated_at TEXT    NOT NULL
 	, explicit INTEGER NOT NULL DEFAULT 0);
+
+CREATE TABLE device_authorization_rates (
+ requester TEXT PRIMARY KEY NOT NULL,
+ window_start TEXT NOT NULL,
+ issued INTEGER NOT NULL
+);
 
 CREATE TABLE device_authorizations (
  device_code_hash BLOB PRIMARY KEY NOT NULL,

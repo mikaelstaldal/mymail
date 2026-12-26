@@ -77,3 +77,10 @@ that clicked Save.
 
 You will also need `-sendmail` pointing at something that exists, since the path is resolved at
 startup.
+
+The device-login specs also need `-trusted-proxy 127.0.0.1/32 -trusted-proxy ::1/128`. They send
+`X-Forwarded-For` so that each login counts as its own client; without the flag that header is
+ignored, every login is attributed to 127.0.0.1, and the suite exceeds the per-requester limits in
+`../mysuite/spec/device-login.md` (three pending, six issued per minute) and gets 429s. The
+suite-wide limits (ten pending, 30 issued per minute) still apply, so keep the total number of logins
+the suite starts well under 30.

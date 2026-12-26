@@ -54,7 +54,7 @@ components:
           type: array
           items: {type: string}
         lifetime: {type: string}
-        requester: {type: string, description: Socket IP and User-Agent; review before approving}
+        requester: {type: string, description: 'Observed client address, " | ", then the client-supplied User-Agent. Split at the first " | " only; neither part proves who started the request.'}
         created_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
     DeviceDecision:
@@ -865,7 +865,7 @@ paths:
     post:
       security: []
       summary: Start a device login (unauthenticated; bearer credentials refused)
-      description: Defaults to a ten-minute grant and five-second polling interval. At most ten live grants and three per requester socket IP. Requested scope is a suggestion; only the approver decides.
+      description: A ten-minute grant and five-second polling interval. Admission allows at most ten pending grants, three pending per requester (an IPv4 address, or an IPv6 /64), and one hundred unexpired grants including decisions; successful authorizations are further limited to 30 per minute in total and 6 per minute per requester. The requester is the observed client address — the socket peer, or the X-Forwarded-For client when the peer is a configured -trusted-proxy. Rejected admission returns 429 temporarily_unavailable. Requested scope is a suggestion; only the approver decides.
       requestBody:
         required: true
         content:
@@ -890,7 +890,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/DeviceAuthorization'}
         default:
-          description: OAuth error (400 validation, 429 cap, 500 server error; bearer credentials return 401/403)
+          description: OAuth error (400 validation, 429 temporarily_unavailable when an admission cap or issuance limit is reached, 500 server error; bearer credentials return 401/403)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -923,6 +923,42 @@ paths:
               schema: {$ref: '#/components/schemas/DeviceToken'}
         default:
           description: OAuth error
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /oauth/device/pending:
+    get:
+      summary: List live pending device requests (full access only; bearer credentials refused)
+      description: For owner recovery. Includes each request's user code, but approval must still use the code from the requester's own terminal, so clients must not use it to pre-fill the approval flow. Expired requests are omitted.
+      responses:
+        '200':
+          description: Pending requests, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/DeviceRequest'}
+        default:
+          description: Authentication failure (401) or bearer credentials (403)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /oauth/device/clear-pending:
+    post:
+      summary: Clear pending device requests and retained denials (full access only; CSRF protected; bearer credentials refused)
+      description: Atomically deletes every live pending and denied request, reclaiming pending and retained capacity. Their polling clients receive invalid_grant and must start again. Approved requests not yet exchanged, already-issued API tokens and issuance counters are kept.
+      responses:
+        '200':
+          description: Number of requests deleted, including retained denials
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cleared]
+                properties:
+                  cleared: {type: integer}
+        default:
+          description: Authentication failure (401), CSRF or bearer refusal (403)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}

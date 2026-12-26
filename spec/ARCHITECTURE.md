@@ -85,7 +85,8 @@ backups do not require those functions to be registered by the copying tool.
 An outer `go-server-common/hostguard.Policy` validates Host before routing or authentication,
 ignores forwarded-host headers, and supplies canonical origins to the CSRF middleware.
 HTTP Basic authentication uses an htpasswd file with bcrypt. TLS termination and rate limiting
-belong to the deployment's reverse proxy.
+belong to the deployment's reverse proxy. Client addresses come from `X-Forwarded-For` only when
+the socket peer is a configured `-trusted-proxy`.
 
 Folder-scoped bearer tokens have a separate authorization path from full-access token management.
 Only secret hashes are persisted. Bearer reads validate the token, grants, and current resource
@@ -97,12 +98,16 @@ Authorized token writes check secret, expiry, and folder membership in the SQL u
 Device authorization uses `go-server-common/devicegrant` and persisted authorization records.
 Consent and polling are separate: polling creates the token and consumes the approved record in
 one transaction. Public device endpoints retain Host, CSRF, and body-size protection; approval
-uses the full-access path. The shared protocol is specified in
+uses the full-access path, as do the pending-request list and clear routes. Admission limits and
+their persisted counters (`device_authorization_rates`) live in the shared library's authorization
+transaction, not in MyMail middleware. `clientip.Policy` from `-trusted-proxy` wraps the
+whole app — discovery routes and authentication selection — inside the CSRF/security-header, body-size and Host
+guards (`serverHandler` in `main.go`), so admission and auth logging see the same observed client. The shared protocol is specified in
 [MySuite device login](../../mysuite/spec/device-login.md).
 
 API discovery embeds the same `openapi.yaml` used for generation. Discovery runs behind Host
-validation and before authentication; service-description headers are attached by outer middleware
-so API errors also carry them. The shared contract is
+validation, CSRF/security headers and client-address resolution, and before authentication;
+service-description headers are attached by outer middleware so API errors also carry them. The shared contract is
 [MySuite API discovery](../../mysuite/spec/api-discovery.md).
 
 ## Untrusted content and warning analysis

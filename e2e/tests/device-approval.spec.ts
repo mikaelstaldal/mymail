@@ -3,6 +3,10 @@ import { test, expect } from '@playwright/test';
 
 const form = { client_id: 'mymail-token', name: 'E2E device', scope: 'folder:1', lifetime: '1m' };
 const grantType = 'urn:ietf:params:oauth:grant-type:device_code';
+// Each login is its own client through the loopback proxy test-e2e.sh trusts.
+// From one address the suite would exceed the per-requester issuance limit.
+let client = 0;
+const asClient = () => ({ 'X-Forwarded-For': `198.51.100.${++client}` });
 
 test('dedicated page prefills the request and attempts to close after approve or deny', async ({ page, request }) => {
   await page.addInitScript(() => {
@@ -10,7 +14,7 @@ test('dedicated page prefills the request and attempts to close after approve or
     state.closeAttempts = 0;
     window.close = () => { state.closeAttempts++; };
   });
-  const authorization = await request.post('/api/v1/oauth/device_authorization', { form });
+  const authorization = await request.post('/api/v1/oauth/device_authorization', { form, headers: asClient() });
   expect(authorization.status()).toBe(200);
   const grant = await authorization.json();
   expect(new URL(grant.verification_uri).pathname).toBe('/device-approval.html');
@@ -20,7 +24,11 @@ test('dedicated page prefills the request and attempts to close after approve or
   await expect(page.getByText('E2E device', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Review request' })).toHaveCount(0);
   await expect(page.getByLabel('User code', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('Requester (IP | User-Agent)', { exact: true })).toBeVisible();
+  await expect(page.getByText('Observed client address', { exact: true })).toBeVisible();
+  await expect(page.getByText('User-Agent (supplied by the client)', { exact: true })).toBeVisible();
+  await expect(page.getByText('neither proves who started the login')).toBeVisible();
+  // The forwarded client, not the loopback proxy, is the observed address.
+  await expect(page.locator('.device-requester').first()).toHaveText(`198.51.100.${client}`);
   await expect(page.getByLabel('Granted lifetime')).toHaveValue('1m');
   const selected = page.locator('.device-approval input[type="checkbox"]').first();
   await expect(selected).toBeChecked();
@@ -41,7 +49,7 @@ test('dedicated page prefills the request and attempts to close after approve or
   expect(token.scope).toBe(form.scope);
   expect(token.expires_in).toBeGreaterThan(0);
   expect(token.expires_in).toBeLessThanOrEqual(60);
-  const another = await request.post('/api/v1/oauth/device_authorization', { form: { client_id: form.client_id, name: 'Denied device' } });
+  const another = await request.post('/api/v1/oauth/device_authorization', { form: { client_id: form.client_id, name: 'Denied device' }, headers: asClient() });
   const denied = await another.json();
   await page.goto(denied.verification_uri);
   await page.getByLabel('User code').fill('  ' + denied.user_code.toLowerCase().replace('-', '') + '  ');
@@ -57,7 +65,7 @@ test('dedicated page prefills the request and attempts to close after approve or
 
 for (const approve of [true, false]) {
   test(`script-opened consent page closes after ${approve ? 'approval' : 'denial'}`, async ({ page, request }) => {
-    const authorization = await request.post('/api/v1/oauth/device_authorization', { form });
+    const authorization = await request.post('/api/v1/oauth/device_authorization', { form, headers: asClient() });
     const grant = await authorization.json();
     await page.goto('/device-approval.html');
     const popupPromise = page.waitForEvent('popup');
@@ -75,7 +83,7 @@ for (const approve of [true, false]) {
 }
 
 test('approval retains prefilled values under a deployment path prefix', async ({ page, request }) => {
-  const authorization = await request.post('/api/v1/oauth/device_authorization', { form });
+  const authorization = await request.post('/api/v1/oauth/device_authorization', { form, headers: asClient() });
   const grant = await authorization.json();
   await page.addInitScript(() => { window.close = () => {}; });
   await page.route('**/nested/**', async route => {
@@ -96,7 +104,7 @@ test('approval retains prefilled values under a deployment path prefix', async (
 
 // Prefilling cannot grant resources before their visible list loads or on a failed decision.
 test('approval waits for resources and does not close after a failed decision', async ({ page, request }) => {
-  const authorization = await request.post('/api/v1/oauth/device_authorization', { form });
+  const authorization = await request.post('/api/v1/oauth/device_authorization', { form, headers: asClient() });
   const grant = await authorization.json();
   await page.addInitScript(() => {
     const state = window as Window & { closeAttempts: number };
@@ -131,7 +139,7 @@ test('approval waits for resources and does not close after a failed decision', 
 
 // A failed automatic lookup keeps the code available for an explicit retry.
 test('failed automatic request lookup offers code entry and retry', async ({ page, request }) => {
-  const authorization = await request.post('/api/v1/oauth/device_authorization', { form });
+  const authorization = await request.post('/api/v1/oauth/device_authorization', { form, headers: asClient() });
   const grant = await authorization.json();
   await page.addInitScript(() => { window.close = () => {}; });
   let fail = true;

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/mikaelstaldal/go-server-common/auth"
+	"github.com/mikaelstaldal/go-server-common/clientip"
 	"github.com/mikaelstaldal/go-server-common/csrf"
 	"github.com/mikaelstaldal/go-server-common/hostguard"
 	"github.com/mikaelstaldal/go-server-common/httputil"
@@ -67,12 +69,21 @@ func main() {
 	ldaSocket := flag.String("lda-socket", "", "UNIX socket path for LDA delivery (enables socket-based LDA alongside HTTP server)")
 	identityAddress := flag.String("identity-address", "", "Initial identity email address (used with -init)")
 	identityName := flag.String("identity-name", "", "Initial identity display name (used with -init)")
+	var trustedProxies []string
+	flag.Func("trusted-proxy", "CIDR of a reverse proxy whose X-Forwarded-For identifies the client (repeatable; default none)", func(value string) error {
+		trustedProxies = append(trustedProxies, value)
+		return nil
+	})
 	rendererDir := flag.String("renderers", "", "Directory of owner-installed browser renderers, one subdirectory with a manifest.json each (server mode only)")
 	flag.Parse()
 	// Renderers exist only for the full server: delivery stores identifiers
 	// without reading the registry, and the browser demo has no renderers.
 	if flagWasSet("renderers") && (*version || *backfillAuth || *initMode || *migrateMode || *ldaMode || *importMode || *demoMode || *demoServer || *demoBundle != "") {
 		log.Fatal("error: -renderers is only accepted in server mode")
+	}
+	// The demo has no authentication, no device login and no client attribution.
+	if len(trustedProxies) > 0 && (*version || *backfillAuth || *initMode || *migrateMode || *ldaMode || *importMode || *demoMode || *demoServer || *demoBundle != "") {
+		log.Fatal("error: -trusted-proxy is only accepted in server mode")
 	}
 	if len(backfillFolders) > 0 && !*backfillAuth {
 		log.Fatal("-backfill-auth-folder requires -backfill-auth")
@@ -113,9 +124,9 @@ func main() {
 			log.Fatalf("error: %v", err)
 		}
 	case *demoServer:
-		runServer(*dataDir, *addr, *port, *publicURL, *basicAuthFile, *basicAuthRealm, *sendmailBin, "", "", true)
+		runServer(*dataDir, *addr, *port, *publicURL, *basicAuthFile, *basicAuthRealm, *sendmailBin, "", "", nil, true)
 	default:
-		runServer(*dataDir, *addr, *port, *publicURL, *basicAuthFile, *basicAuthRealm, *sendmailBin, *ldaSocket, *rendererDir, false)
+		runServer(*dataDir, *addr, *port, *publicURL, *basicAuthFile, *basicAuthRealm, *sendmailBin, *ldaSocket, *rendererDir, trustedProxies, false)
 	}
 }
 
@@ -299,9 +310,16 @@ func loadAuthMiddleware(path, realm string) (func(http.Handler) http.Handler, er
 // sendmail, and no REST API: a service worker in the browser answers /api/v1
 // from local storage (see web/ts/demo/), and this process only serves the
 // static assets and the demo seed.
-func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAuthRealm, sendmailBin, ldaSocket, rendererDir string, demoMode bool) {
+func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAuthRealm, sendmailBin, ldaSocket, rendererDir string, trustedProxies []string, demoMode bool) {
 	if port < 1 || port > 65535 {
 		log.Fatalf("invalid port: %d", port)
+	}
+	clientPolicy, err := trustedProxyPolicy(trustedProxies)
+	if err != nil {
+		log.Fatalf("error: %v", err)
+	}
+	if len(trustedProxies) > 0 {
+		log.Printf("trusting X-Forwarded-For from %s", strings.Join(trustedProxies, ", "))
 	}
 
 	var authMiddleware func(http.Handler) http.Handler
@@ -458,12 +476,7 @@ func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAu
 	if configScript != "" {
 		csp += " " + inlineScriptCSPHash(configScript)
 	}
-	commonMiddleware := securityMiddleware(csp, hostPolicy.Origins()...)
-	httpHandler := selectAuthentication(mux, authMiddleware, tokenStore, commonMiddleware)
-	httpHandler = http.MaxBytesHandler(httpHandler, maxRequestBody)
-	httpHandler = apiDiscovery(httpHandler, demoMode)
-	httpHandler = hostPolicy.Middleware(httpHandler)
-	httpHandler = apiDescriptionLink(httpHandler, demoMode)
+	httpHandler := serverHandler(mux, authMiddleware, tokenStore, securityMiddleware(csp, hostPolicy.Origins()...), clientPolicy, hostPolicy, demoMode)
 
 	serverAddr := fmt.Sprintf("%s:%d", addr, port)
 	srv := &http.Server{
@@ -493,6 +506,43 @@ func runServer(dataDir, addr string, port int, publicURL, basicAuthFile, basicAu
 	}
 }
 
+// serverHandler assembles the whole middleware stack around mux; tests use it
+// so they exercise the order runServer serves. Client-address resolution wraps
+// the entire app — Basic/bearer authentication, the public device routes and
+// the public discovery routes (/openapi.yaml, /.well-known/api-catalog) — so
+// auth-failure logs and device admission both see the observed client, and a
+// malformed forwarded header from a trusted peer is refused on every route.
+// It sits inside the CSRF/security-header, body-size and Host guards, the
+// scope ../mysuite/spec/device-login.md requires in all three apps. security
+// is securityMiddleware; it is applied once here rather than per auth path.
+func serverHandler(mux http.Handler, basic func(http.Handler) http.Handler, store *token.Store, security func(http.Handler) http.Handler, clients *clientip.Policy, hosts *hostguard.Policy, demoMode bool) http.Handler {
+	h := selectAuthentication(mux, basic, store)
+	h = apiDiscovery(h, demoMode)
+	h = clients.Middleware(h)
+	h = security(h)
+	h = http.MaxBytesHandler(h, maxRequestBody)
+	h = hosts.Middleware(h)
+	return apiDescriptionLink(h, demoMode)
+}
+
+// trustedProxyPolicy validates -trusted-proxy values. Beyond the library's own
+// CIDR checks it refuses a zero-length prefix (0.0.0.0/0, ::/0): trusting
+// every peer would let any client choose the address it is attributed to.
+// Empty configuration trusts nobody, and nothing else — not -public-url, not a
+// loopback peer, not a forwarded header — ever implies trust.
+func trustedProxyPolicy(cidrs []string) (*clientip.Policy, error) {
+	for _, cidr := range cidrs {
+		if prefix, err := netip.ParsePrefix(cidr); err == nil && prefix.Bits() == 0 {
+			return nil, fmt.Errorf("-trusted-proxy %q would trust every client; list only the networks of your own proxies", cidr)
+		}
+	}
+	policy, err := clientip.New(cidrs...)
+	if err != nil {
+		return nil, fmt.Errorf("-trusted-proxy: %w", err)
+	}
+	return policy, nil
+}
+
 // securityMiddleware applies CSRF origin checks and the server-wide security
 // headers. Handlers that need different framing or CSP (the message body,
 // renderer frames) override the headers it sets.
@@ -509,16 +559,16 @@ func securityMiddleware(csp string, origins ...string) func(http.Handler) http.H
 
 // selectAuthentication keeps the full-access Basic path and the restricted
 // bearer path separate before either can reach the API or static UI.
-func selectAuthentication(next http.Handler, basic func(http.Handler) http.Handler, store *token.Store, common func(http.Handler) http.Handler) http.Handler {
-	fullAccess := common(next)
+func selectAuthentication(next http.Handler, basic func(http.Handler) http.Handler, store *token.Store) http.Handler {
+	fullAccess := next
 	if basic != nil {
 		fullAccess = basic(fullAccess)
 	}
 	if store == nil {
 		return fullAccess
 	}
-	fullAccess = token.PublicDeviceAccess(fullAccess, common(next))
-	bearerAccess := common(store.Bearer(next))
+	fullAccess = token.PublicDeviceAccess(fullAccess, next)
+	bearerAccess := store.Bearer(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 		if strings.EqualFold(scheme, "Bearer") {

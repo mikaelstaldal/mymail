@@ -110,6 +110,10 @@ export const api = {
   device: {
     get: (code: string) => request<components['schemas']['DeviceRequest']>('GET', `/oauth/device/${encodeURIComponent(code)}`),
     decide: (code: string, decision: components['schemas']['DeviceDecision']) => request<{ approved: boolean }>('POST', `/oauth/device/${encodeURIComponent(code)}`, decision),
+    // Owner recovery. The response carries user codes; never use them to
+    // pre-fill approval — the code must come from the requester's own terminal.
+    pending: () => request<components['schemas']['DeviceRequest'][]>('GET', '/oauth/device/pending'),
+    clearPending: () => request<{ cleared: number }>('POST', '/oauth/device/clear-pending'),
   },
   tokens: {
     list: () => request<{ total: number; items: ApiToken[] }>('GET', '/tokens'),

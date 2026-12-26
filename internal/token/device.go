@@ -33,10 +33,29 @@ func scopeIDs(scope []string) ([]int64, error) {
 	return ids, nil
 }
 
+// Device-login admission, configured explicitly as ../mysuite/spec/device-login.md
+// (v1.18.0 rollout) requires rather than relying on the library's defaults.
+const (
+	DeviceGrantTTL             = 10 * time.Minute
+	DeviceGrantInterval        = 5 * time.Second
+	DeviceGrantMaxPending      = 10
+	DeviceGrantMaxPerRequester = 3
+	DeviceGrantMaxRetained     = 100
+)
+
+// DeviceGrantRateLimits caps successful device authorizations per fixed window.
+// Its counters live in device_authorization_rates (schema version 17).
+func DeviceGrantRateLimits() *devicegrant.AuthorizationRateLimits {
+	return &devicegrant.AuthorizationRateLimits{Global: 30, PerRequester: 6, Window: time.Minute}
+}
+
 // DeviceGrant shares token issuance and the resource validation with Create.
 func (s Store) DeviceGrant(verificationURI string) *devicegrant.Server {
 	return &devicegrant.Server{
 		DB: s.DB, ClientIDs: []string{"mymail-token"}, VerificationURI: verificationURI,
+		TTL: DeviceGrantTTL, Interval: DeviceGrantInterval,
+		MaxPending: DeviceGrantMaxPending, MaxPerRequester: DeviceGrantMaxPerRequester, MaxRetained: DeviceGrantMaxRetained,
+		RateLimits: DeviceGrantRateLimits(),
 		ValidateScope: func(ctx context.Context, tx *sql.Tx, scope []string) error {
 			ids, err := scopeIDs(scope)
 			if err != nil {
@@ -80,9 +99,15 @@ func DeviceVerificationURI(publicURL, addr string, port int) string {
 	return u.String()
 }
 
+// MountDeviceGrant mounts the protocol routes and the owner's recovery routes.
+// Only the first two are public (IsDeviceEndpoint); pending and clear-pending,
+// like approval, stay behind full access, and the library handlers do not
+// authenticate by themselves. The literal paths win over {user_code}.
 func MountDeviceGrant(mux *http.ServeMux, grant *devicegrant.Server) {
 	mux.HandleFunc("POST /api/v1/oauth/device_authorization", grant.Authorize)
 	mux.HandleFunc("POST /api/v1/oauth/token", grant.Poll)
+	mux.HandleFunc("GET /api/v1/oauth/device/pending", grant.Pending)
+	mux.HandleFunc("POST /api/v1/oauth/device/clear-pending", grant.ClearPending)
 	mux.HandleFunc("GET /api/v1/oauth/device/{user_code}", grant.Approval)
 	mux.HandleFunc("POST /api/v1/oauth/device/{user_code}", grant.Approval)
 }

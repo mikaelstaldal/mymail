@@ -54,11 +54,11 @@ func TestAPIDiscovery(t *testing.T) {
 	for _, demoMode := range []bool{false, true} {
 		for _, store := range []*token.Store{nil, {}} {
 			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
-			h := apiDescriptionLink(apiDiscovery(selectAuthentication(next, basic, store, func(h http.Handler) http.Handler { return h }), demoMode), demoMode)
+			h := testServerHandler(t, next, basic, store, "http://example.test", "default-src 'self'", demoMode)
 			for _, path := range []string{"/openapi.yaml", "/.well-known/api-catalog"} {
 				for _, method := range []string{http.MethodGet, http.MethodHead} {
 					for _, auth := range []string{"", "Bearer invalid"} {
-						r := httptest.NewRequest(method, path, nil)
+						r := httptest.NewRequest(method, "http://example.test"+path, nil)
 						r.Header.Set("Authorization", auth)
 						w := httptest.NewRecorder()
 						h.ServeHTTP(w, r)
@@ -86,13 +86,40 @@ func TestAPIDiscovery(t *testing.T) {
 				}
 			}
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/missing", nil))
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://example.test/api/v1/missing", nil))
 			assert.Equal(t, http.StatusUnauthorized, w.Code)
 			if demoMode {
 				assert.Empty(t, w.Header().Get("Link"))
 			} else {
 				assert.Equal(t, `</openapi.yaml>; rel="service-desc"`, w.Header().Get("Link"))
 			}
+		}
+	}
+}
+
+// Discovery is part of the app that client-address resolution wraps
+// (../mysuite/spec/device-login.md), so a malformed X-Forwarded-For from a
+// trusted proxy is refused there too, while an untrusted peer's is ignored.
+func TestAPIDiscoveryInsideClientAddressResolution(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	h := testServerHandler(t, next, nil, &token.Store{}, "http://example.test", "default-src 'self'", false, "10.0.0.0/24")
+	for _, path := range []string{"/openapi.yaml", "/.well-known/api-catalog"} {
+		for _, tc := range []struct {
+			remote, xff string
+			want        int
+		}{
+			{"10.0.0.1:4000", "bogus", http.StatusBadRequest},
+			{"10.0.0.1:4000", "198.51.100.1, bogus", http.StatusBadRequest},
+			{"10.0.0.1:4000", "198.51.100.1", http.StatusOK},
+			{"203.0.113.5:4000", "bogus", http.StatusOK},
+		} {
+			r := httptest.NewRequest(http.MethodGet, "http://example.test"+path, nil)
+			r.RemoteAddr = tc.remote
+			r.Header.Set("X-Forwarded-For", tc.xff)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			assert.Equal(t, tc.want, w.Code, "%s from %s with %q: %s", path, tc.remote, tc.xff, w.Body.String())
+			assert.NotEmpty(t, w.Header().Get("Content-Security-Policy"), "security headers wrap discovery")
 		}
 	}
 }

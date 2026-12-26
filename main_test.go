@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mikaelstaldal/go-server-common/csrf"
+	"github.com/mikaelstaldal/go-server-common/hostguard"
 	"github.com/mikaelstaldal/mymail/internal/repository"
 	"github.com/mikaelstaldal/mymail/internal/token"
 	"github.com/stretchr/testify/assert"
@@ -32,6 +32,18 @@ func writeHtpasswd(t *testing.T, content string) string {
 	return path
 }
 
+// testServerHandler is serverHandler as runServer builds it for publicURL
+// (listening on 127.0.0.1:8080), with page CSP csp and the given trusted
+// proxies, so tests exercise the production middleware order.
+func testServerHandler(t *testing.T, mux http.Handler, basic func(http.Handler) http.Handler, store *token.Store, publicURL, csp string, demoMode bool, proxies ...string) http.Handler {
+	t.Helper()
+	hosts, err := hostguard.New(publicURL, "127.0.0.1", 8080)
+	require.NoError(t, err)
+	clients, err := trustedProxyPolicy(proxies)
+	require.NoError(t, err)
+	return serverHandler(mux, basic, store, securityMiddleware(csp, hosts.Origins()...), clients, hosts, demoMode)
+}
+
 func TestSelectAuthentication(t *testing.T) {
 	db, err := repository.OpenDB(filepath.Join(t.TempDir(), "mymail.sqlite"), 0)
 	require.NoError(t, err)
@@ -45,11 +57,9 @@ func TestSelectAuthentication(t *testing.T) {
 	require.NoError(t, err)
 	basic, err := loadAuthMiddleware(writeHtpasswd(t, "alice:"+aliceHash+"\n"), "mymail")
 	require.NoError(t, err)
-	origin, err := csrf.ResolveServerOrigin("http://example.test", "127.0.0.1", 8080)
-	require.NoError(t, err)
-	h := selectAuthentication(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := testServerHandler(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	}), basic, store, csrf.Middleware(origin))
+	}), basic, store, "http://example.test", "default-src 'self'", false)
 
 	tests := []struct {
 		name, path, auth string
@@ -63,7 +73,7 @@ func TestSelectAuthentication(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			req := httptest.NewRequest(http.MethodGet, "http://example.test"+tt.path, nil)
 			if tt.auth != "" {
 				req.Header.Set("Authorization", tt.auth)
 			}
@@ -72,7 +82,7 @@ func TestSelectAuthentication(t *testing.T) {
 			assert.Equal(t, tt.want, rec.Code)
 		})
 	}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/tokens", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/api/v1/tokens", nil)
 	req.SetBasicAuth("alice", "s3cret")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -87,7 +97,7 @@ func TestSelectAuthentication(t *testing.T) {
 		{"basic read write", "", "", 200},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPut, "/api/v1/messages/42/read", nil)
+			req := httptest.NewRequest(http.MethodPut, "http://example.test/api/v1/messages/42/read", nil)
 			if tt.auth != "" {
 				req.Header.Set("Authorization", tt.auth)
 			} else {

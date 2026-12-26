@@ -74,6 +74,7 @@ Starts an HTTP server that serves the REST API and the embedded web UI.
 | `-public-url`       | ``          | Public-facing URL used for CSRF and Host validation; required for wildcard bind addresses                            |
 | `-sendmail`         | `sendmail`  | Path to the sendmail binary (resolved via `PATH` if not absolute)                                                    |
 | `-lda-socket`       | ``          | UNIX socket path for LDA delivery; if set, the server listens on this socket for incoming messages from `mymail-lda` |
+| `-trusted-proxy`    | ``          | Repeatable CIDR of a controlled reverse proxy whose `X-Forwarded-For` identifies the client; `0.0.0.0/0`/`::/0` refused |
 
 At startup the server resolves the configured sendmail binary (using `PATH` lookup when the value is not absolute) and
 verifies that it exists and is executable. If the lookup fails the server logs a fatal error and exits with a non-zero
@@ -1773,9 +1774,44 @@ require full access and approval POSTs require the normal CSRF policy. Consent
 records a decision; polling mints through the existing token store and consumes
 the device row in the same SQLite transaction. Secrets remain hash-only and
 existing scope enforcement, listing and revocation are unchanged. Demo mode
-does not support these endpoints. Requester IP is the socket peer; behind a
-reverse proxy it is the proxy address, because untrusted forwarded headers are
-ignored.
+does not support these endpoints, nor the recovery routes below.
+
+Availability follows the shared v1.18.0 rollout requirements. Admission is
+configured explicitly: ten-minute grants polled every five seconds, at most ten
+pending grants, three pending per requester and one hundred unexpired grants
+including decisions, and at most 30 successful authorizations per minute in
+total and 6 per requester. IPv4 and IPv4-mapped IPv6 share a bucket; IPv6
+requesters share one per /64. The issuance counters live in
+`device_authorization_rates`, created by schema version 17 from SQL frozen from
+`devicegrant.AdmissionDDL`, so they survive restarts. Rejected admission returns
+429 `temporarily_unavailable`; approval and denial free pending capacity
+immediately.
+
+The requester is the observed client address. It is the socket peer unless that
+peer is inside a `-trusted-proxy CIDR` network (repeatable, default none), in
+which case `X-Forwarded-For` is walked right to left through trusted proxies to
+the first untrusted address. Invalid CIDRs and `0.0.0.0/0` / `::/0` stop
+startup; nothing else implies trust. The resolution wraps the whole application
+handler, including the public discovery routes, outside authentication and inside CSRF, body-size and Host
+validation, so a malformed consumed header from a trusted
+peer gets 400 on any route, and authentication-failure logs show the observed
+address. The consent page and the pending list show the address and the
+User-Agent separately, split at the first `" | "`, as observed address and
+client-supplied User-Agent, and say that neither proves who started the login.
+
+For recovery, GET `/api/v1/oauth/device/pending` lists live pending requests and
+POST `/api/v1/oauth/device/clear-pending` deletes every live pending and denied
+request, returning `{"cleared":N}`. Both require full access and refuse bearer
+credentials; clearing also requires CSRF. Cleared clients receive
+`invalid_grant`; approved-but-unexchanged requests, issued tokens and issuance
+counters are kept. Settings → API Tokens lists pending requests (name, client,
+requested folders and lifetime, age, address, User-Agent) as plain text, without
+their user codes and without any shortcut to approve them; approval still needs
+the code from the requester's terminal. **Clear pending requests** asks for
+confirmation, explaining what it cancels and keeps, and the list refreshes after
+clearing or after a decision. A failed clear stays reported after that refresh;
+the "Cleared N" result is dropped once a later decision refreshes the list; and
+a failed refresh shows its error instead of the previous list.
 
 ## API discovery
 

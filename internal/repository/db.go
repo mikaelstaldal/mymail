@@ -43,6 +43,8 @@ var migrations = [][]string{
 		source_message_id INTEGER
 	)`},
 	{`ALTER TABLE filters ADD COLUMN renderer_id TEXT`, `ALTER TABLE messages ADD COLUMN renderer_id TEXT`},
+	// Device-login issuance counters must exist before RateLimits serves a request.
+	{deviceAdmissionSchemaV17},
 }
 
 // OpenDB opens the SQLite database at path, enables foreign keys, sets the

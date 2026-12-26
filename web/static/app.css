@@ -2116,6 +2116,9 @@ html, body {
 .device-approval input[type="checkbox"] { width: auto; margin-right: 0.5rem; }
 .device-requester { overflow-wrap: anywhere; }
 .device-actions { display: flex; gap: 0.5rem; margin-top: 0.75rem; }
+.device-requester-note { font-size: 0.9em; color: var(--text-muted); }
+.device-pending { margin-top: 1.5rem; }
+.device-pending li { margin: 0.5rem 0; overflow-wrap: anywhere; }
 
 .device-approval input[type="text"] { box-sizing: border-box; width: 100%; max-width: 100%; }
 .device-approval fieldset { min-width: 0; }

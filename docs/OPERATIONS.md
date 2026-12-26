@@ -114,6 +114,7 @@ ExecStart=/usr/local/bin/mymail \
     -addr 127.0.0.1 \
     -port 8080 \
     -public-url https://mail.example.com \
+    -trusted-proxy 127.0.0.1/32 \
     -basic-auth-file ${CREDENTIALS_DIRECTORY}/basic-auth \
     -sendmail /usr/sbin/sendmail \
     -lda-socket /run/mymail/lda.sock
@@ -132,7 +133,9 @@ RuntimeDirectory=mymail
 WantedBy=multi-user.target
 ```
 
-Replace `mail.example.com` with your domain. Adjust `-sendmail` if your sendmail binary lives elsewhere (`which sendmail` to check).
+Replace `mail.example.com` with your domain. `-trusted-proxy` names the network of the nginx proxy configured
+below; see [Client addresses behind the proxy](#client-addresses-behind-the-proxy). Adjust `-sendmail`
+if your sendmail binary lives elsewhere (`which sendmail` to check).
 
 Enable and start:
 
@@ -276,9 +279,19 @@ normal page loads; those bursts can still cause CPU spikes, so tune burst sizes 
 
 Use the client address observed by the edge proxy for limiting and logging. If another trusted proxy sits in front,
 configure client-IP handling to trust only that proxy; never accept arbitrary client-supplied forwarding headers.
-For fail2ban-style blocking of repeated 401 responses, use the edge proxy's access log: behind a reverse proxy,
-MyMail's authentication log records the proxy's address as `RemoteAddr`. Failure-based blocking supplements
-request limits; it does not prevent the bcrypt work needed to produce the initial 401 responses.
+For fail2ban-style blocking of repeated 401 responses, use the edge proxy's access log. MyMail's authentication
+log records the proxy's address as `RemoteAddr` unless `-trusted-proxy` is configured as described below.
+Failure-based blocking supplements request limits; it does not prevent the bcrypt work needed to produce the
+initial 401 responses.
+
+Device login (`mymail-token login`) has limits of its own, keyed by the client address: at most ten pending
+logins, three per client (an IPv4 address or an IPv6 /64) and one hundred unexpired logins including decisions,
+and at most 30 successful starts per minute in total and 6 per client. They are stored in the database, so they
+survive a restart. They mitigate one client locking out another; they do not stop a distributed flood, and they do
+not limit failed requests or polling, so they are no substitute for the request limits above. If logins are being
+refused, Settings → API Tokens → **Clear pending requests** removes waiting logins and retained denials (approved
+logins and issued tokens are kept); the per-minute counters still have to run out. A token can always be created
+directly with `mymail-token create`, which is not subject to these limits.
 
 Keep the backend listener private so clients cannot bypass these controls (see [Firewall](#firewall)). A firewall
 that only limits new TCP connections is insufficient on its own, since one persistent connection can carry many
@@ -329,7 +342,8 @@ server {
         # Preserve the port when the public URL uses a non-default port.
         proxy_set_header   Host              $http_host;
         proxy_set_header   X-Real-IP         $remote_addr;
-        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+        # Overwrite, never append: MyMail trusts this header only from -trusted-proxy peers.
+        proxy_set_header   X-Forwarded-For   $remote_addr;
         proxy_set_header   X-Forwarded-Proto $scheme;
 
         # Required for CSRF validation: mymail checks Origin/Referer
@@ -337,6 +351,29 @@ server {
     }
 }
 ```
+
+### Client addresses behind the proxy
+
+Behind a proxy every request reaches MyMail from the proxy's own address, so by default all clients share one
+address in device-login limits, in the requester shown on device approval, and in the authentication log. Pass
+`-trusted-proxy CIDR` (repeatable) for the network of each proxy you control — `127.0.0.1/32` for nginx on the same
+host — and MyMail takes the client from `X-Forwarded-For`, walking it right to left through trusted proxies and
+stopping at the first untrusted address. The default is to trust no proxy. Never trust a network that untrusted
+clients can connect from: MyMail refuses `0.0.0.0/0` and `::/0` at startup, along with invalid CIDRs, and does not
+infer trust from `-public-url`, loopback addresses or the headers themselves. `Forwarded`, `X-Real-IP` and
+forwarded Host headers are not used for this.
+
+Trusting a loopback network such as `127.0.0.1/32` or `::1/128` trusts **every process on the host**, not only nginx:
+any local program that can connect to MyMail's port can then send an `X-Forwarded-For` naming whatever address it
+likes, and be attributed to — and rate-limited as — that client. Use a loopback CIDR only when you control every
+process on the machine that can reach the listener (for example, a host running nothing but MyMail and its proxy);
+on a shared host, put the proxy on an address or network that only it can use, or leave `-trusted-proxy` unset.
+
+For a single nginx in front, set `proxy_set_header X-Forwarded-For $remote_addr;` as above. Any other proxy must
+likewise overwrite the incoming header, or append the peer address it actually observed. From a trusted peer, a
+malformed `X-Forwarded-For` entry, more than 32 trusted hops, or a header over 8192 bytes is answered with 400 on
+every route. Even so, the address is only what the server observed and the User-Agent is whatever the client
+sent; neither proves who started a device login.
 
 MyMail returns HTTP 421 when a request's Host differs from the configured public URL or a local listener authority.
 If an existing reverse proxy rewrites Host to an upstream name, configure it to preserve the public Host. A wildcard

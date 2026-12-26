@@ -184,8 +184,16 @@ MAIL
 # runner has a sendmail. Tests that send mail must discard it, so /bin/true is enough —
 # but note that it makes a send *appear* to succeed. A future spec that asserts
 # on outgoing mail needs a recording stub rather than this.
+#
+# -trusted-proxy makes the loopback peer (Playwright's `request` fixture) a
+# trusted proxy, so device-login specs can send X-Forwarded-For and each act as
+# a separate client. Without it every login comes from 127.0.0.1, and the suite
+# runs into the per-requester limits of ../mysuite/spec/device-login.md (three
+# pending, six issued per minute) — which is the point of those limits, not a
+# fault in the tests. It also exercises the proxy path through the real stack.
 "$BINARY" -port "$PORT" -data "$DATA_DIR" -public-url "http://localhost:${PORT}" \
-    -sendmail /bin/true -renderers "$RENDERERS_DIR" &
+    -sendmail /bin/true -renderers "$RENDERERS_DIR" \
+    -trusted-proxy 127.0.0.1/32 -trusted-proxy ::1/128 &
 SERVER_PID=$!
 
 # /api/v1/folders answers on a freshly initialised database — it returns the

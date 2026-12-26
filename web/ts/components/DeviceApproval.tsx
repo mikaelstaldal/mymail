@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api/client.js';
 import type { components } from '../api/types.js';
+import { minutesAgo, splitRequester } from '../util/requester.js';
+
+// The wording ../mysuite/spec/device-login.md requires wherever a requester is shown.
+export const REQUESTER_NOTE = 'The address is the one this server observed and the User-Agent is whatever the client sent; neither proves who started the login. A loopback address does not mean the login is local.';
 
 type DeviceRequest = components['schemas']['DeviceRequest'];
 interface Props { resources: { id: number; name: string }[]; scopePrefix: string; onDecision?: () => void; closeWhenDone?: boolean; resourcesLoading?: boolean; }
@@ -54,6 +58,7 @@ export function DeviceApproval({ resources, scopePrefix, onDecision, closeWhenDo
   </section>;
 
   const Heading = closeWhenDone ? 'h2' : 'h3';
+  const requester = request ? splitRequester(request.requester) : null;
   return <section class="device-approval" ref={sectionRef}>
     <Heading>Approve device</Heading>
     <p>{request ? 'Approve only a request you started, and compare the code below with your CLI.' : 'Enter the code shown by your token CLI. Approve only a request you started, and compare the code with your CLI.'}</p>
@@ -69,11 +74,13 @@ export function DeviceApproval({ resources, scopePrefix, onDecision, closeWhenDo
         <dt>User code</dt><dd><strong>{request.user_code}</strong></dd>
         <dt>Client</dt><dd>{request.client_id}</dd>
         <dt>Token name</dt><dd>{request.name}</dd>
-        <dt>Requester (IP | User-Agent)</dt><dd class="device-requester">{request.requester}</dd>
-        <dt>Requested</dt><dd>{Math.max(0, Math.floor((Date.now() - new Date(request.created_at).getTime()) / 60000))} minutes ago ({new Date(request.created_at).toLocaleString()})</dd>
+        <dt>Observed client address</dt><dd class="device-requester">{requester?.address}</dd>
+        <dt>User-Agent (supplied by the client)</dt><dd class="device-requester">{requester?.userAgent || '(none)'}</dd>
+        <dt>Requested</dt><dd>{minutesAgo(request.created_at)} minutes ago ({new Date(request.created_at).toLocaleString()})</dd>
         <dt>Requested scope</dt><dd>{resourcesLoading ? 'Loading resources…' : request.scope.length ? request.scope.map(scope => resources.find(r => `${scopePrefix}:${r.id}` === scope)?.name ?? scope).join(', ') : 'No suggestion — choose below'}</dd>
         <dt>Requested lifetime</dt><dd>{request.lifetime}</dd>
       </dl>
+      <p class="device-requester-note">{REQUESTER_NOTE}</p>
       <fieldset disabled={busy || resourcesLoading}><legend>Granted resources</legend>{resourcesLoading ? <p>Loading resources…</p> : resources.map(resource => {
         const scope = `${scopePrefix}:${resource.id}`;
         return <label key={scope}><input type="checkbox" checked={selected.includes(scope)} onChange={e => setSelected((e.target as HTMLInputElement).checked ? [...selected, scope] : selected.filter(s => s !== scope))} />{resource.name}</label>;

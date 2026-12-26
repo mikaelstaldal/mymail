@@ -19,8 +19,7 @@ import (
 )
 
 // TestRendererFrameThroughServerMiddleware serves the first-party DMARC renderer
-// through the same authentication, CSRF and security-header stack as
-// runServer, and pins what the frame route must look like from outside.
+// through serverHandler, the middleware stack runServer serves, and pins what the frame route must look like from outside.
 func TestRendererFrameThroughServerMiddleware(t *testing.T) {
 	registry, err := renderers.Load("renderers")
 	require.NoError(t, err)
@@ -44,7 +43,7 @@ func TestRendererFrameThroughServerMiddleware(t *testing.T) {
 	mux.Handle("/renderers/", registry)
 	mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(shell)) })
-	h := selectAuthentication(mux, basic, store, securityMiddleware(pageCSP, "http://example.test"))
+	h := testServerHandler(t, mux, basic, store, "http://example.test", pageCSP, false)
 
 	do := func(method, path string, setup func(*http.Request)) *http.Response {
 		req := httptest.NewRequest(method, "http://example.test"+path, nil)

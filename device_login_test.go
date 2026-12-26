@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mikaelstaldal/go-server-common/csrf"
 	"github.com/mikaelstaldal/go-server-common/devicegrant"
 	"github.com/mikaelstaldal/mymail/internal/repository"
 	"github.com/mikaelstaldal/mymail/internal/token"
@@ -41,7 +40,7 @@ func TestDeviceLoginFullStack(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("alice:"+aliceHash+"\n"), 0600))
 	basic, err := loadAuthMiddleware(path, "mymail")
 	require.NoError(t, err)
-	h := selectAuthentication(mux, basic, store, csrf.Middleware("http://localhost:8080"))
+	h := testServerHandler(t, mux, basic, store, "http://localhost:8080", "default-src 'self'", false)
 	send := func(method, path, body, content, credentials, origin string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "http://localhost:8080"+path, strings.NewReader(body))
 		r.Header.Set("Content-Type", content)
@@ -123,7 +122,7 @@ func TestDeviceMigrationPreservesExistingTokens(t *testing.T) {
 	store := token.Store{DB: db}
 	original, secret, err := store.Create("Existing token", time.Now().Add(time.Hour), []int64{1})
 	require.NoError(t, err)
-	_, err = db.Exec(`ALTER TABLE filters DROP COLUMN renderer_id; ALTER TABLE messages DROP COLUMN renderer_id; DROP TABLE blocked_senders; DROP INDEX idx_contacts_explicit; ALTER TABLE contacts DROP COLUMN explicit; DROP TRIGGER messages_sent_insert; DROP TRIGGER messages_sent_update; DROP TABLE sent_recipients; ALTER TABLE spam_filter_settings DROP COLUMN auth_generation; ALTER TABLE messages DROP COLUMN auth_generation; ALTER TABLE spam_filter_settings DROP COLUMN trusted_checker_host; ALTER TABLE messages DROP COLUMN sender_authentication; DROP TRIGGER device_authorizations_resource_deleted; DROP TABLE device_authorizations; PRAGMA user_version=6`)
+	_, err = db.Exec(`ALTER TABLE filters DROP COLUMN renderer_id; ALTER TABLE messages DROP COLUMN renderer_id; DROP TABLE blocked_senders; DROP INDEX idx_contacts_explicit; ALTER TABLE contacts DROP COLUMN explicit; DROP TRIGGER messages_sent_insert; DROP TRIGGER messages_sent_update; DROP TABLE sent_recipients; ALTER TABLE spam_filter_settings DROP COLUMN auth_generation; ALTER TABLE messages DROP COLUMN auth_generation; ALTER TABLE spam_filter_settings DROP COLUMN trusted_checker_host; ALTER TABLE messages DROP COLUMN sender_authentication; DROP TABLE device_authorization_rates; DROP TRIGGER device_authorizations_resource_deleted; DROP TABLE device_authorizations; PRAGMA user_version=6`)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	db, err = repository.OpenDB(path, 5000)

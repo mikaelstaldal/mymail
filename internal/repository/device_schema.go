@@ -26,3 +26,12 @@ AFTER DELETE ON folders BEGIN
  WHERE status='approved'
  AND instr(' ' || granted_scope || ' ', ' folder:' || OLD.id || ' ') > 0;
 END`
+
+// deviceAdmissionSchemaV17 freezes go-server-common v1.18.0 devicegrant.AdmissionDDL:
+// the persisted issuance counters behind devicegrant.Server.RateLimits. It is a
+// separate migration because deviceSchemaV7 is released; never edit either one.
+const deviceAdmissionSchemaV17 = `CREATE TABLE device_authorization_rates (
+ requester TEXT PRIMARY KEY NOT NULL,
+ window_start TEXT NOT NULL,
+ issued INTEGER NOT NULL
+)`
